@@ -5,6 +5,7 @@ import {
 import { chooseMove, AI_LEVELS } from './shared/ai.js';
 import * as sfx from './audio.js';
 import { BoardView, drawTile } from './board.js';
+import { EMOTES } from './shared/emotes.js';
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -174,7 +175,7 @@ $('#btn-rules').addEventListener('click', () => { sfx.unlock(); sfx.click(); sho
 // Salon (local et en ligne)
 // ======================================================================
 const NP_HINTS = {
-  2: 'Duel : bleu contre rouge, chacun part d\'un coin opposé.',
+  2: 'Duel : bleu contre rouge, chacun part d\'un coin opposé avec deux jeux de pièces (42 pièces).',
   '2x': 'Chaque joueur contrôle deux couleurs : bleu + rouge contre jaune + vert. Les scores s\'additionnent.',
   3: 'Bleu, jaune et rouge s\'affrontent ; le vert n\'est pas joué.',
   4: 'Une couleur par joueur.',
@@ -344,12 +345,19 @@ function scheduleLocalAi() {
   if (S.mode !== 'local' || !g || g.finished) return;
   const seat = S.seats[g.colorOwner[g.turn]];
   if (seat.type !== 'ai') return;
-  const wait = Math.max(0, S.animUntil - performance.now()) + 450 + Math.random() * 500;
+  const wait = Math.max(0, S.animUntil - performance.now()) + 350 + Math.random() * 400;
   S.aiTimer = setTimeout(() => {
     if (S.mode !== 'local' || S.game !== g || g.finished) return;
     const move = chooseMove(g, g.turn, seat.aiLevel);
-    if (move) applyMove(g, move);
-    onGameUpdate();
+    if (!move) return;
+    // L'IA montre sa pièce un instant avant de la poser.
+    board.setRemoteGhost({ cells: move.cells, color: g.turn, valid: true, name: seat.name });
+    const hist = g.history.length;
+    S.aiTimer = setTimeout(() => {
+      if (S.mode !== 'local' || S.game !== g || g.finished || g.history.length !== hist) return;
+      applyMove(g, move);
+      onGameUpdate();
+    }, 550);
   }, wait);
 }
 
@@ -368,9 +376,15 @@ function enterGame(fresh) {
   board.setBoard(S.game.board);
   board.setLastMove(null);
   board.setGhost(null);
+  board.setRemoteGhost(null);
+  hover.last = '';
   trayState.color = null;
   $('#emotes').hidden = S.mode !== 'online' || S.mySeat < 0;
   show('game');
+  if (S.pointerType !== 'mouse' && !sessionStorage.getItem('blokus.hintOpp')) {
+    sessionStorage.setItem('blokus.hintOpp', '1');
+    setTimeout(() => toast('Astuce : touche un joueur en haut pour voir ses pièces 👀'), 1800);
+  }
   onGameUpdate();
 }
 
@@ -417,15 +431,22 @@ function renderPlayers() {
     let chip = el.children[i];
     if (!existing) { chip = document.createElement('div'); chip.className = 'pchip'; el.appendChild(chip); }
     const s = S.seats[i] || { name: '?' };
-    const out = cs.every(c => g.out[c]);
+    const done = cs.every(c => g.out[c]);
+    const out = done && cs.some(c => g.remaining[c].length > 0) && !g.finished; // bloqué
+    const allPlaced = cs.every(c => g.remaining[c].length === 0);
     const sc = seatScore(i);
     chip.classList.toggle('turn', i === turnSeat);
-    chip.classList.toggle('off', out && !g.finished);
+    if (out && !chip.classList.contains('off')) {
+      // Animation « tampon » au moment où le joueur est bloqué.
+      chip.classList.add('just-off');
+      setTimeout(() => chip.classList.remove('just-off'), 700);
+    }
+    chip.classList.toggle('off', out);
     chip.classList.toggle('me', S.mode === 'online' && i === S.mySeat);
     if (i === turnSeat) chip.style.setProperty('--turn-color', COLORS[g.turn].hex);
     const badge = s.type === 'ai' ? '🤖 ' : (S.mode === 'online' && !s.connected ? '⚠️ ' : '');
     const html = `<div class="dots">${cs.map(c => dotHTML(c, cs.length > 1)).join('')}</div>
-      <div class="meta"><span class="nm">${badge}${esc(s.name)}</span><span class="sc">${sc > 0 ? '+' : ''}${sc} pts${out && !g.finished ? ' · bloqué' : ''}</span></div>`;
+      <div class="meta"><span class="nm">${badge}${esc(s.name)}</span><span class="sc">${sc > 0 ? '+' : ''}${sc} pts${out ? ' · 🚫 bloqué' : allPlaced ? ' · ✨' : ''}</span></div>`;
     const inner = chip.querySelector('.inner');
     if (!inner) { chip.innerHTML = `<div class="inner" style="display:contents">${html}</div>`; }
     else if (inner.innerHTML !== html) inner.innerHTML = html;
@@ -448,6 +469,7 @@ function renderTray() {
     trayState.stuckKey = '';
   }
   if (color == null) return;
+  tray.classList.toggle('out', !g.finished && g.out[color] && g.remaining[color].length > 0);
   const remaining = new Set(g.remaining[color]);
 
   // Retirer les pièces posées (avec animation).
@@ -484,12 +506,24 @@ function renderTray() {
       btn.classList.toggle('stuck', stuck);
     }
   }
+  // Nombre d'exemplaires restants (2 en duel au départ).
+  const counts = {};
+  for (const id of g.remaining[color]) counts[id] = (counts[id] || 0) + 1;
   for (const [id, btn] of trayState.buttons) {
     btn.classList.toggle('sel', !!S.sel && S.sel.pieceId === id);
     const p = PIECE_BY_ID[id];
     const cells = S.sel && S.sel.pieceId === id ? selCells() : p.cells;
-    const svg = pieceSVG(cells, color);
-    if (btn.dataset.svg !== svg) { btn.innerHTML = svg; btn.dataset.svg = svg; }
+    const n = counts[id] || 0;
+    const html = pieceSVG(cells, color) + `<span class="pts">+${p.size}</span>` + (n > 1 ? `<span class="count">×${n}</span>` : '');
+    if (btn.dataset.svg !== html) {
+      // Un exemplaire vient d'être posé : petit rebond.
+      if (btn.dataset.count && +btn.dataset.count > n) {
+        btn.classList.remove('used'); void btn.offsetWidth; btn.classList.add('used');
+      }
+      btn.innerHTML = html;
+      btn.dataset.svg = html;
+      btn.dataset.count = n;
+    }
   }
 }
 
@@ -497,6 +531,12 @@ function renderStatus() {
   const g = S.game;
   const el = $('#status');
   if (g.finished) { el.innerHTML = '<b>Partie terminée !</b>'; return; }
+  const mine = g.colorsInPlay.filter(c => controllable(c));
+  if (mine.length && mine.every(c => g.out[c]) && mine.some(c => g.remaining[c].length > 0)) {
+    el.innerHTML = '🚫 <b>Tu ne peux plus jouer.</b> Les autres continuent…';
+    $('#btn-place').disabled = true;
+    return;
+  }
   const seat = S.seats[ownerSeat(g.turn)];
   const dot = dotHTML(g.turn, true);
   if (isMyTurn()) {
@@ -511,18 +551,213 @@ function renderStatus() {
   $('#btn-place').disabled = !(isMyTurn() && ghostValid());
 }
 
+// Points lumineux : uniquement les coins où une pièce de ma réserve peut vraiment être posée
+// (seulement la pièce en main si j'en ai une). Avant, tous les coins libres s'affichaient,
+// même ceux où plus aucune pièce restante ne rentrait.
+const anchorCache = { key: '', cells: [] };
 function renderAnchors() {
   const g = S.game;
-  if (isMyTurn()) board.setAnchors(getAnchors(g, g.turn), g.turn);
-  else board.setAnchors(null);
+  if (!isMyTurn()) { board.setAnchors(null); return; }
+  const key = `${g.id}:${g.history.length}:${g.turn}:${S.sel ? S.sel.pieceId : ''}`;
+  if (key !== anchorCache.key) {
+    anchorCache.key = key;
+    const anchors = new Set(getAnchors(g, g.turn).map(([x, y]) => y * N + x));
+    const usable = new Set();
+    for (const m of generateMoves(g, g.turn, S.sel ? { pieces: [S.sel.pieceId] } : {})) {
+      for (const [x, y] of m.cells) if (anchors.has(y * N + x)) usable.add(y * N + x);
+    }
+    anchorCache.cells = [...usable].map(i => [i % N, Math.floor(i / N)]);
+  }
+  board.setAnchors(anchorCache.cells, g.turn);
 }
 
+// Couleurs bloquées alors qu'il leur reste des pièces.
+function blockedColors(g) {
+  return g.colorsInPlay.filter(c => g.out[c] && g.remaining[c].length > 0);
+}
+
+// Mini-réserve d'une couleur (lecture seule), pièces en double regroupées.
+function colorPiecesHTML(color) {
+  const g = S.game;
+  const counts = {};
+  for (const id of g.remaining[color]) counts[id] = (counts[id] || 0) + 1;
+  const ids = Object.keys(counts).map(Number).sort((a, b) => a - b);
+  if (!ids.length) return '<p class="hint">Toutes les pièces sont posées ✨</p>';
+  return `<div class="mini-tray">${ids.map(id =>
+    `<button class="mini-piece" data-color="${color}" data-id="${id}" title="Pointer cette pièce : ${PIECE_BY_ID[id].name}">${pieceSVG(PIECE_BY_ID[id].cells, color)}${counts[id] > 1 ? `<span class="count">×${counts[id]}</span>` : ''}</button>`
+  ).join('')}</div>`;
+}
+
+function colorSummary(color) {
+  const g = S.game;
+  const left = g.remaining[color].length;
+  const sq = g.remaining[color].reduce((s, id) => s + PIECE_BY_ID[id].size, 0);
+  return `${left} pièce${left > 1 ? 's' : ''} · ${sq} carré${sq > 1 ? 's' : ''}${g.out[color] && !g.finished ? ' · bloqué' : ''}`;
+}
+
+// Panneau des pièces adverses (ordinateur).
+function renderOpponents() {
+  const g = S.game;
+  const mineColor = trayColor();
+  const myOwner = mineColor != null ? g.colorOwner[mineColor] : -1;
+  const colors = g.colorsInPlay.filter(c => g.colorOwner[c] !== myOwner);
+  const html = colors.map(c => {
+    const s = S.seats[g.colorOwner[c]] || { name: '' };
+    const blocked = !g.finished && g.out[c] && g.remaining[c].length > 0;
+    return `<div class="opp ${g.turn === c && !g.finished ? 'turn' : ''} ${blocked ? 'out' : ''}">
+      <div class="opp-head">${dotHTML(c, true)} <b>${esc(s.name)}</b> <small>${colorSummary(c)}</small></div>
+      ${colorPiecesHTML(c)}</div>`;
+  }).join('');
+  const el = $('#opp-panel');
+  if (el.dataset.html !== html) { el.innerHTML = html ? `<p class="label">Pièces adverses</p>${html}` : ''; el.dataset.html = html; }
+}
+
+// Fenêtre avec les pièces d'un joueur (en touchant son nom en haut).
+function showSeatPieces(seat) {
+  const g = S.game;
+  if (!g) return;
+  const s = S.seats[seat] || { name: '' };
+  const blocks = gameSeatColors(g)[seat].map(c => `
+    <div class="opp ${!g.finished && g.out[c] && g.remaining[c].length > 0 ? 'out' : ''}"><div class="opp-head">${dotHTML(c, true)} <b>${COLORS[c].name}</b> <small>${colorSummary(c)}</small></div>
+    ${colorPiecesHTML(c)}</div>`).join('');
+  openModal(`<h2>Pièces de ${esc(s.name)}</h2><p class="hint" style="margin:-6px 0 12px">Touche une pièce pour la montrer aux autres 👉</p>${blocks}`);
+}
+
+// Pointer une pièce : tout le monde la voit clignoter, avec une bulle « Untel 👉 pièce ».
+function pingPiece(color, pieceId) {
+  showPiecePing(S.mode === 'online' ? S.mySeat : null, color, pieceId);
+  if (S.mode === 'online' && net.ws && net.ws.readyState === 1) {
+    net.ws.send(JSON.stringify({ t: 'pingPiece', color, pieceId }));
+  }
+}
+
+function showPiecePing(seat, color, pieceId) {
+  sfx.ping(seat !== S.mySeat);
+  vibrate(20);
+  const sel = `[data-id="${pieceId}"]`;
+  const targets = [...document.querySelectorAll(`.mini-piece[data-color="${color}"]${sel}`)];
+  if (trayState.color === color && trayState.buttons.has(pieceId)) targets.push(trayState.buttons.get(pieceId));
+  for (const t of targets) { t.classList.remove('pinged'); void t.offsetWidth; t.classList.add('pinged'); }
+
+  const who = seat != null && S.seats[seat] ? esc(S.seats[seat].name) : 'Toi';
+  const note = document.createElement('div');
+  note.className = 'ping-note';
+  note.innerHTML = `<b>${who}</b> 👉 <span class="pn-piece">${pieceSVG(PIECE_BY_ID[pieceId].cells, color)}</span> <small>${COLORS[color].name}</small>`;
+  document.querySelectorAll('.ping-note').forEach(n => n.remove());
+  document.body.appendChild(note);
+  setTimeout(() => note.remove(), 2600);
+}
+
+document.addEventListener('click', e => {
+  const mp = e.target.closest('.mini-piece');
+  if (!mp || !S.game) return;
+  pingPiece(+mp.dataset.color, +mp.dataset.id);
+});
+
+$('#players').addEventListener('click', e => {
+  const chip = e.target.closest('.pchip');
+  if (!chip) return;
+  sfx.click();
+  showSeatPieces([...$('#players').children].indexOf(chip));
+});
+
 function refreshUI() {
+  board.setOut(S.game.finished ? [] : blockedColors(S.game));
   renderPlayers();
   renderTray();
+  renderOpponents();
   renderStatus();
   renderAnchors();
   updateGhost();
+}
+
+// Analyse un coup : contacts avec l'adversaire, coins adverses supprimés, bonus final.
+function placementEffects(g, events, i, firstIdx) {
+  const ev = events[i];
+  const owner = g.colorOwner[ev.c];
+  // Plateau juste avant / juste après ce coup (on retire les coups suivants du même lot).
+  const before = g.board.slice();
+  for (let j = i; j < events.length; j++) {
+    if (!events[j].pass) for (const [x, y] of events[j].cells) before[y * N + x] = -1;
+  }
+  const after = before.slice();
+  for (const [x, y] of ev.cells) after[y * N + x] = ev.c;
+
+  const opponents = g.colorsInPlay.filter(c => g.colorOwner[c] !== owner);
+
+  // Contacts par un côté avec une couleur adverse.
+  const contacts = [];
+  for (const [x, y] of ev.cells) {
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nx = x + dx, ny = y + dy;
+      if (nx < 0 || ny < 0 || nx >= N || ny >= N) continue;
+      const v = after[ny * N + nx];
+      if (v >= 0 && opponents.includes(v)) contacts.push([[x, y], [nx, ny]]);
+    }
+  }
+
+  // Coins d'accroche adverses détruits par ce coup.
+  let lost = 0, victim = null, worst = 0;
+  for (const c of opponents) {
+    if (g.placed[c] === 0) continue;
+    const a0 = getAnchors({ board: before, placed: g.placed }, c);
+    const a1 = new Set(getAnchors({ board: after, placed: g.placed }, c).map(([x, y]) => y * N + x));
+    const l = a0.filter(([x, y]) => !a1.has(y * N + x)).length;
+    lost += l;
+    if (l > worst) { worst = l; victim = c; }
+  }
+
+  // Bonus si c'était la toute dernière pièce de cette couleur.
+  let bonus = 0;
+  if (g.remaining[ev.c].length === 0) {
+    let last = -1;
+    g.history.forEach((e, k) => { if (!e.pass && e.c === ev.c) last = k; });
+    if (last === firstIdx + i) bonus = ev.p === 1 ? 20 : 15;
+  }
+  return { contacts, lost, victim, bonus };
+}
+
+// Joue les effets d'un coup au moment où la pièce touche le plateau.
+function playEffects(ev, fx) {
+  const size = ev.cells.length;
+  const xs = ev.cells.map(q => q[0]), ys = ev.cells.map(q => q[1]);
+  const cx = Math.max(1.5, Math.min(N - 1.5, (Math.min(...xs) + Math.max(...xs) + 1) / 2));
+  const cy = Math.max(1, Math.min(...ys) + 0.2);
+  const mine = S.mode === 'online' ? S.game && S.game.colorOwner[ev.c] === S.mySeat : controllable(ev.c);
+
+  board.floatText(cx, cy, `+${size}`, ev.c, { scale: 0.8 + size * 0.09 });
+  let pattern = mine ? [45 + size * 22] : [25];
+
+  if (fx.contacts.length) {
+    board.zap(fx.contacts, ev.c);
+    sfx.zap();
+    pattern = mine ? [60, 30, 50 + size * 20] : [40];
+  }
+  if (fx.lost >= 2) {
+    const scale = 1.15 + Math.min(fx.lost, 8) * 0.07;
+    board.floatText(cx, cy + 1.2, `BLOCAGE ×${fx.lost} !`, fx.victim, { scale, delay: 160, dur: 1800, rise: 1.4 });
+    sfx.block(fx.lost);
+    board.shake(1.6 + Math.min(fx.lost, 6) * 0.25);
+    flashBoard(fx.victim);
+    pattern = mine ? [90, 40, 160] : [90, 40, 90];
+  } else if (fx.contacts.length) {
+    board.floatText(cx, cy + 1, 'CONTACT ⚡', ev.c, { scale: 0.7, delay: 120, dur: 1100 });
+  }
+  if (fx.bonus) {
+    setTimeout(() => {
+      board.floatText(N / 2, N / 2 + 1, `BONUS +${fx.bonus} !`, ev.c, { scale: 2, dur: 2400, rise: 1.2 });
+      sfx.bonus();
+      flashBoard(ev.c);
+      vibrate([120, 60, 120, 60, 250]);
+    }, 350);
+  }
+  vibrate(pattern);
+}
+
+function flashBoard(color) {
+  const w = $('#board-wrap');
+  w.style.setProperty('--flash', COLORS[color].hex);
+  w.classList.remove('flash'); void w.offsetWidth; w.classList.add('flash');
 }
 
 // Réagit à un nouvel état de partie : anime les nouveaux coups, sons, tours, fin.
@@ -537,13 +772,16 @@ function onGameUpdate() {
   }
   // Retour en arrière (coup refusé ou perdu pendant une coupure réseau).
   if (h.length < S.seenHistory) S.seenHistory = h.length;
-  const events = h.slice(S.seenHistory);
+  const firstIdx = S.seenHistory;
+  const events = h.slice(firstIdx);
   S.seenHistory = h.length;
+  if (events.length) board.setRemoteGhost(null);
 
   const animate = events.length <= 6;
   let delay = 0;
   const now = performance.now();
-  for (const ev of events) {
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i];
     if (ev.pass) {
       const d = delay;
       setTimeout(() => {
@@ -556,12 +794,13 @@ function onGameUpdate() {
     if (animate) {
       const dur = board.animatePlacement(ev.cells, ev.c, { delay });
       const size = ev.cells.length;
+      const fx = placementEffects(g, events, i, firstIdx);
       setTimeout(() => {
         sfx.place(size, ev.c);
         board.setLastMove(ev.cells);
       }, Math.max(0, delay + 380 - 120));
-      setTimeout(() => vibrate(18), delay + 380 + (size - 1) * 45);
-      delay += dur + 120;
+      setTimeout(() => playEffects(ev, fx), delay + 380 + (size - 1) * 45);
+      delay += dur + 120 + (fx.lost >= 2 || fx.bonus ? 500 : 0);
     } else {
       board.setLastMove(ev.cells);
     }
@@ -672,10 +911,42 @@ function ghostValid() {
 
 function updateGhost() {
   const cells = ghostCells();
-  if (!cells || !isMyTurn()) { board.setGhost(null); $('#btn-place').disabled = true; return; }
+  if (!cells || !isMyTurn()) {
+    board.setGhost(null);
+    $('#btn-place').disabled = true;
+    if (isMyTurn()) sendHover(null, false);
+    return;
+  }
   const valid = canPlace(S.game, S.game.turn, cells);
-  board.setGhost({ cells, color: S.game.turn, valid });
+  board.setGhost({ cells, color: S.game.turn, valid, label: `+${cells.length} pts` });
   $('#btn-place').disabled = !valid;
+  sendHover(cells, valid);
+}
+
+// Diffuse en direct la pièce que je place (limité à ~14 envois par seconde).
+const hover = { last: '', pending: null, timer: null };
+function sendHover(cells, valid) {
+  if (S.mode !== 'online' || S.mySeat < 0) return;
+  const key = JSON.stringify([cells, valid]);
+  if (key === hover.last && !hover.pending) return;
+  hover.pending = { cells, valid, key };
+  if (!hover.timer) flushHover();
+}
+function flushHover() {
+  const p = hover.pending;
+  if (!p) { hover.timer = null; return; }
+  hover.pending = null;
+  if (p.key !== hover.last && net.ws && net.ws.readyState === 1) {
+    hover.last = p.key;
+    net.ws.send(JSON.stringify({ t: 'hover', cells: p.cells, valid: p.valid }));
+  }
+  hover.timer = setTimeout(flushHover, 70);
+}
+function sendTap(pos) {
+  if (S.mode !== 'online' || !net.ws || net.ws.readyState !== 1) return;
+  const x = Math.floor(pos.x), y = Math.floor(pos.y);
+  if (x < 0 || y < 0 || x >= N || y >= N) return;
+  net.ws.send(JSON.stringify({ t: 'tap', cell: [x, y] }));
 }
 
 // Place automatiquement le fantôme sur un emplacement valide (pratique au doigt).
@@ -708,6 +979,8 @@ function selectPiece(id) {
   S.sel = { pieceId: id, rot: 0, flip: false };
   sfx.select();
   vibrate(8);
+  const btn = trayState.buttons.get(id);
+  if (btn && btn.classList.contains('stuck')) toast('Cette pièce ne rentre plus nulle part sur le plateau ✕', true);
   if (S.pointerType !== 'mouse') autoPlaceGhost();
   else if (keepPos) S.ghostPos = clampOrigin(keepPos.x, keepPos.y, selCells());
   refreshUI();
@@ -802,9 +1075,17 @@ canvas.addEventListener('pointerdown', e => {
   S.pointerType = e.pointerType || 'mouse';
   sfx.unlock();
   if (!S.game) return;
+  const pos = board.cellFromPoint(e.clientX, e.clientY);
+  // Ping de la case, à tout moment (même pendant le tour de l'adversaire),
+  // sauf quand le clic sert à placer la pièce qu'on a en main.
+  const px = Math.floor(pos.x), py = Math.floor(pos.y);
+  if (px >= 0 && py >= 0 && px < N && py < N && !(isMyTurn() && S.sel)) {
+    sendTap(pos);
+    board.tap(px, py, isMyTurn() ? S.game.turn : (trayColor() ?? S.game.turn));
+    sfx.ping(false);
+  }
   if (!isMyTurn()) return;
   if (!S.sel) { toast('Choisis une pièce dans ta réserve 👇'); return; }
-  const pos = board.cellFromPoint(e.clientX, e.clientY);
   if (S.pointerType === 'mouse') {
     if (e.button === 2) return;
     setGhostPos(originAt(pos, selCells()));
@@ -845,9 +1126,7 @@ canvas.addEventListener('pointerup', e => {
 });
 canvas.addEventListener('pointercancel', () => { drag = null; });
 
-canvas.addEventListener('pointerleave', e => {
-  if (e.pointerType === 'mouse' && S.ghostPos) { S.ghostPos = null; updateGhost(); }
-});
+// La pièce reste où elle est quand la souris quitte le plateau (pour pouvoir cliquer sur « Poser »).
 
 canvas.addEventListener('wheel', e => {
   if (!S.sel) return;
@@ -922,20 +1201,76 @@ $('#btn-menu').addEventListener('click', () => {
   };
 });
 
+$('#emotes').innerHTML = EMOTES.map(x => `<button data-e="${x.e}"${x.fx ? ' class="special"' : ''}>${x.e}</button>`).join('');
 $('#emotes').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
-  netSend({ t: 'emote', e: b.textContent });
+  sfx.unlock();
+  netSend({ t: 'emote', e: b.dataset.e });
 });
 
+const EMOTE_FX = Object.fromEntries(EMOTES.map(x => [x.e, x.fx]));
+
+// Réaction : l'emoji part du joueur, grossit au-dessus du plateau, avec une pluie d'emojis.
+// Les réactions spéciales ont leur propre son et leur propre animation.
 function showEmote(seat, emoji) {
+  const fx = EMOTE_FX[emoji];
+  if (fx && sfx.emoteSounds[fx]) sfx.emoteSounds[fx](); else sfx.emote();
+  vibrate(seat === S.mySeat ? 15 : fx === 'boom' ? [120, 50, 200] : fx === 'fart' ? [200] : [30, 40, 30]);
+  if (fx === 'turtle') return turtleCross(seat, emoji);
+  if (fx === 'boom') { board.shake(3); flashBoard(2); }
+  if (fx === 'rattle') { const w = $('#board-wrap'); w.classList.remove('shake'); void w.offsetWidth; w.classList.add('shake'); }
+  if (fx === 'party') confetti();
   const chip = $('#players').children[seat];
-  if (!chip) return;
-  sfx.emote();
-  const pop = document.createElement('span');
-  pop.className = 'emote-pop';
-  pop.textContent = emoji;
-  chip.appendChild(pop);
-  setTimeout(() => pop.remove(), 2000);
+  const cr = chip ? chip.getBoundingClientRect() : { left: innerWidth / 2, width: 0, bottom: 60 };
+  const br = $('#board').getBoundingClientRect();
+  const sx = cr.left + cr.width / 2, sy = cr.bottom;
+  const tx = br.left + br.width / 2 - sx, ty = br.top + br.height * 0.42 - sy;
+
+  if (chip) { chip.classList.remove('shout'); void chip.offsetWidth; chip.classList.add('shout'); }
+
+  const big = document.createElement('div');
+  big.className = 'emote-big' + (fx ? ' fx-' + fx : '');
+  const s = S.seats[seat];
+  big.innerHTML = `<span class="e">${emoji}</span><span class="who">${esc(s ? s.name : '')}</span>`;
+  big.style.left = sx + 'px';
+  big.style.top = sy + 'px';
+  big.style.setProperty('--tx', tx + 'px');
+  big.style.setProperty('--ty', ty + 'px');
+  document.body.appendChild(big);
+  setTimeout(() => big.remove(), 2300);
+
+  // Pluie d'emojis : qui monte (par défaut) ou qui tombe (pop-corn, prout…).
+  const mini = fx === 'snore' ? '💤' : fx === 'fart' ? '💨' : fx === 'boom' ? '💥' : fx === 'angel' ? '✨' : emoji;
+  const fall = fx === 'popcorn';
+  // En cas de spam, on limite le nombre de mini-emojis à l'écran pour rester fluide.
+  const room = Math.max(0, 80 - document.querySelectorAll('.emote-mini').length);
+  for (let i = 0; i < Math.min(fx === 'popcorn' ? 20 : 12, room); i++) {
+    const m = document.createElement('div');
+    m.className = 'emote-mini' + (fall ? ' fall' : '');
+    m.textContent = mini;
+    m.style.left = (br.left + Math.random() * br.width) + 'px';
+    m.style.top = (fall ? br.top : br.bottom - 10) + 'px';
+    m.style.setProperty('--dx', ((Math.random() - 0.5) * 120) + 'px');
+    m.style.setProperty('--rise', (br.height * (0.5 + Math.random() * 0.5)) + 'px');
+    m.style.animationDelay = (0.15 + Math.random() * 0.6) + 's';
+    m.style.fontSize = (18 + Math.random() * 22) + 'px';
+    document.body.appendChild(m);
+    setTimeout(() => m.remove(), 2600);
+  }
+}
+
+// 🐢 « Trop lent ! » : une tortue traverse lentement le plateau.
+function turtleCross(seat, emoji) {
+  const br = $('#board').getBoundingClientRect();
+  const s = S.seats[seat];
+  const t = document.createElement('div');
+  t.className = 'turtle';
+  t.innerHTML = `<span class="e">${emoji}</span><span class="who">${esc(s ? s.name : '')} : « Trop lent ! »</span>`;
+  t.style.left = br.right + 'px';
+  t.style.top = (br.top + br.height * (0.3 + Math.random() * 0.4)) + 'px';
+  t.style.setProperty('--dist', -(br.width + 160) + 'px');
+  document.body.appendChild(t);
+  setTimeout(() => t.remove(), 4200);
 }
 
 // ======================================================================
@@ -1031,6 +1366,20 @@ function onNet(msg) {
 
     case 'toast': toast(msg.msg); break;
     case 'emote': showEmote(msg.seat, msg.e); break;
+    case 'hover':
+      if (!S.game || msg.seat === S.mySeat || msg.color !== S.game.turn) break;
+      board.setRemoteGhost(msg.cells ? {
+        cells: msg.cells, color: msg.color, valid: msg.valid, name: (S.seats[msg.seat] || {}).name || '',
+      } : null);
+      break;
+    case 'pingPiece':
+      if (S.game && msg.seat !== S.mySeat) showPiecePing(msg.seat, msg.color, msg.pieceId);
+      break;
+    case 'tap':
+      if (!S.game || msg.seat === S.mySeat) break;
+      board.tap(msg.cell[0], msg.cell[1], msg.color);
+      sfx.ping(true);
+      break;
     case 'kicked':
       toast('Tu as été retiré de la partie.', true);
       leaveOnline();

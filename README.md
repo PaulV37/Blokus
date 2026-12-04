@@ -2,7 +2,7 @@
 
 Blokus jouable dans le navigateur, sur ordinateur comme sur téléphone.
 
-- **2 à 4 joueurs** (à 2, au choix : duel bleu contre rouge depuis des coins opposés, ou deux couleurs chacun ; à 3, le vert n'est pas joué).
+- **2 à 4 joueurs** (à 2, au choix : duel bleu contre rouge depuis des coins opposés avec deux jeux de 21 pièces chacun, ou deux couleurs chacun ; à 3, le vert n'est pas joué).
 - **En ligne** : on crée une partie, on partage le code ou le lien, les amis rejoignent.
 - **IA** : chaque place libre peut être donnée à une IA (facile, moyen, difficile). Un joueur déconnecté peut être remplacé par une IA en cours de partie.
 - **Sur un seul appareil** : jeu à tour de rôle et/ou contre des IA, sans serveur.

@@ -19,6 +19,8 @@ export function gameSeatColors(state) {
 
 export function createGame(numPlayers, { double = false } = {}) {
   double = numPlayers === 2 && !!double;
+  // En duel (1 couleur chacun), chaque joueur reçoit deux jeux de pièces pour éviter les égalités.
+  const copies = numPlayers === 2 && !double ? 2 : 1;
   const colorOwner = [-1, -1, -1, -1];
   seatColors(numPlayers, double).forEach((cols, s) => cols.forEach(c => { colorOwner[c] = s; }));
   const colorsInPlay = [0, 1, 2, 3].filter(c => colorOwner[c] >= 0);
@@ -26,10 +28,11 @@ export function createGame(numPlayers, { double = false } = {}) {
     id: Math.random().toString(36).slice(2, 10),
     numPlayers,
     double,
+    copies,
     board: new Array(N * N).fill(-1),
     colorOwner,
     colorsInPlay,
-    remaining: [0, 1, 2, 3].map(c => (colorOwner[c] >= 0 ? PIECES.map(p => p.id) : [])),
+    remaining: [0, 1, 2, 3].map(c => (colorOwner[c] >= 0 ? PIECES.flatMap(p => Array(copies).fill(p.id)) : [])),
     placed: [0, 0, 0, 0],
     lastPiece: [null, null, null, null],
     out: [0, 1, 2, 3].map(c => colorOwner[c] < 0),
@@ -91,7 +94,7 @@ export function generateMoves(state, color, opts = {}) {
   const anchors = getAnchors(state, color);
   const moves = [];
   if (!anchors.length) return moves;
-  const pieceIds = opts.pieces || state.remaining[color];
+  const pieceIds = [...new Set(opts.pieces || state.remaining[color])];
   for (const pid of pieceIds) {
     const piece = PIECE_BY_ID[pid];
     const seen = new Set();
@@ -146,7 +149,9 @@ export function applyMove(state, move) {
   const color = state.turn;
   const cells = move.cells.map(([x, y]) => [x, y]);
   for (const [x, y] of cells) state.board[y * N + x] = color;
-  state.remaining[color] = state.remaining[color].filter(id => id !== move.pieceId);
+  // Retire un seul exemplaire (il peut y en avoir deux en duel).
+  const rem = state.remaining[color];
+  rem.splice(rem.indexOf(move.pieceId), 1);
   state.placed[color]++;
   state.lastPiece[color] = move.pieceId;
   state.history.push({ c: color, p: move.pieceId, cells });

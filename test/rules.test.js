@@ -70,6 +70,21 @@ test('2 joueurs en double : deux couleurs chacun, scores additionnés', () => {
   assert.deepEqual(s.seats, [20 + 15, -5 - 89]);
 });
 
+test('duel : deux jeux de pièces, on retire un seul exemplaire à la fois', () => {
+  const g = createGame(2);
+  assert.equal(g.copies, 2);
+  assert.equal(g.remaining[0].length, 42);
+  applyMove(g, { pieceId: 2, cells: [[0, 0], [1, 0]] });
+  assert.equal(g.remaining[0].filter(id => id === 2).length, 1);
+  assert.equal(g.remaining[0].length, 41);
+  // Le second exemplaire reste jouable.
+  assert.ok(generateMoves(g, 0, { pieces: [2] }).length > 0);
+  assert.equal(g.turn, 2);
+  assert.equal(computeScores(g).colors[0], -(TOTAL_SQUARES * 2 - 2));
+  assert.equal(createGame(2, { double: true }).copies, 1);
+  assert.equal(createGame(4).copies, 1);
+});
+
 test('le mode double est ignoré à 3 et 4 joueurs', () => {
   assert.equal(createGame(4, { double: true }).double, false);
   assert.deepEqual(createGame(3, { double: true }).colorsInPlay, [0, 1, 2]);
@@ -90,7 +105,7 @@ for (const n of [2, 3, 4]) {
       for (const c of g.colorsInPlay) assert.equal(generateMoves(g, c).length, 0);
       const placed = g.board.filter(v => v >= 0).length;
       const left = g.colorsInPlay.reduce((s, c) => s + g.remaining[c].reduce((t, id) => t + PIECES[id - 1].size, 0), 0);
-      assert.equal(placed + left, TOTAL_SQUARES * g.colorsInPlay.length);
+      assert.equal(placed + left, TOTAL_SQUARES * g.copies * g.colorsInPlay.length);
       if (n === 3) assert.equal(g.board.includes(3), false);
       if (n === 2) {
         assert.deepEqual(g.colorsInPlay, [0, 2]);

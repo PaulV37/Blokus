@@ -136,6 +136,116 @@ export function victory(win = true) {
   if (win) for (let i = 0; i < 10; i++) noise({ t: 0.9 + i * 0.05, dur: 0.06, vol: 0.12, freq: 6000 + Math.random() * 3000, q: 8 });
 }
 
+// Crépitement électrique quand deux couleurs se touchent.
+export function zap() {
+  if (!ensure()) return;
+  for (let i = 0; i < 7; i++) {
+    noise({ t: Math.random() * 0.25, dur: 0.03, vol: 0.22, freq: 5000 + Math.random() * 4000, q: 4 });
+  }
+  tone({ freq: 900, slideTo: 180, type: 'sawtooth', dur: 0.22, vol: 0.06 });
+}
+
+// Gros impact quand on coupe des coins à l'adversaire.
+export function block(power = 2) {
+  if (!ensure()) return;
+  tone({ freq: 120, slideTo: 38, dur: 0.5, vol: 0.55 });
+  noise({ dur: 0.35, vol: 0.35, freq: 500, sweepTo: 80, q: 0.7, type: 'lowpass' });
+  noise({ t: 0.02, dur: 0.25, vol: 0.2, freq: 7000, sweepTo: 2000, q: 1.5 });
+  const notes = [392, 466, 554];
+  notes.slice(0, Math.min(3, power)).forEach((f, i) => tone({ freq: f, type: 'square', t: 0.08 + i * 0.07, dur: 0.18, vol: 0.05 }));
+}
+
+export function bonus() {
+  [784, 988, 1175, 1568, 1976].forEach((f, i) => tone({ freq: f, t: i * 0.07, dur: 0.4, vol: 0.11, type: 'triangle' }));
+  for (let i = 0; i < 8; i++) noise({ t: 0.3 + i * 0.04, dur: 0.05, vol: 0.1, freq: 8000, q: 10 });
+}
+
+// Ping d'une case : petit « bip » de sonar avec son écho (plus grave quand il vient d'un autre joueur).
+export function ping(remote = false) {
+  const f = remote ? 988 : 1319;
+  tone({ freq: f, slideTo: f * 1.06, dur: 0.18, vol: 0.14, type: 'sine', attack: 0.003 });
+  tone({ freq: f * 2, dur: 0.08, vol: 0.03, type: 'sine', attack: 0.003 });
+  tone({ freq: f, t: 0.13, dur: 0.22, vol: 0.05, type: 'sine', attack: 0.003 });
+}
+
+// Oscillateur avec vibrato (pour les sons comiques).
+function wobble({ freq, type = 'square', t = 0, dur = 0.3, vol = 0.1, slideTo = null, lfo = 0, lfoDepth = 0, filter = null }) {
+  const c = ensure(); if (!c) return;
+  const t0 = c.currentTime + t;
+  const o = c.createOscillator();
+  o.type = type;
+  o.frequency.setValueAtTime(freq, t0);
+  if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t0 + dur);
+  let last = o;
+  if (lfo) {
+    const l = c.createOscillator(), lg = c.createGain();
+    l.frequency.value = lfo; lg.gain.value = lfoDepth;
+    l.connect(lg).connect(o.frequency);
+    l.start(t0); l.stop(t0 + dur + 0.05);
+  }
+  if (filter) {
+    const f = c.createBiquadFilter();
+    f.type = 'lowpass'; f.frequency.value = filter;
+    last.connect(f); last = f;
+  }
+  const g = c.createGain();
+  g.gain.setValueAtTime(0.0001, t0);
+  g.gain.exponentialRampToValueAtTime(vol, t0 + 0.02);
+  g.gain.setValueAtTime(vol, t0 + dur * 0.7);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  last.connect(g).connect(master);
+  o.start(t0); o.stop(t0 + dur + 0.05);
+}
+
+// Sons des réactions spéciales.
+export const emoteSounds = {
+  honk() { // klaxon de clown
+    for (const t of [0, 0.22]) {
+      wobble({ freq: 440, type: 'square', t, dur: 0.18, vol: 0.09, lfo: 30, lfoDepth: 25, filter: 1800 });
+      wobble({ freq: 554, type: 'square', t, dur: 0.18, vol: 0.07, lfo: 30, lfoDepth: 25, filter: 1800 });
+    }
+  },
+  rattle() { // os qui s'entrechoquent
+    for (let i = 0; i < 14; i++) noise({ t: i * 0.035 + Math.random() * 0.01, dur: 0.025, vol: 0.3, freq: 1800 + Math.random() * 1500, q: 8 });
+    tone({ freq: 220, slideTo: 110, type: 'triangle', t: 0.5, dur: 0.3, vol: 0.12 });
+  },
+  snore() { // ron… pchhh
+    wobble({ freq: 70, type: 'sawtooth', dur: 0.9, vol: 0.12, lfo: 22, lfoDepth: 20, filter: 500 });
+    noise({ t: 1.0, dur: 0.6, vol: 0.15, freq: 3000, sweepTo: 1200, q: 0.6 });
+  },
+  turtle() { // sifflet qui descend tout doucement
+    wobble({ freq: 1200, slideTo: 300, type: 'sine', dur: 1.6, vol: 0.12, lfo: 6, lfoDepth: 30 });
+  },
+  popcorn() {
+    for (let i = 0; i < 9; i++) {
+      const t = Math.random() * 0.9;
+      noise({ t, dur: 0.04, vol: 0.4, freq: 1200 + Math.random() * 1500, q: 3 });
+      tone({ freq: 500 + Math.random() * 400, slideTo: 200, t, dur: 0.05, vol: 0.08 });
+    }
+  },
+  party() { // corne de fête + accord
+    wobble({ freq: 300, slideTo: 620, type: 'sawtooth', dur: 0.45, vol: 0.09, lfo: 18, lfoDepth: 15, filter: 2500 });
+    [523, 659, 784].forEach((f, i) => tone({ freq: f, t: 0.45 + i * 0.05, dur: 0.5, vol: 0.09, type: 'triangle' }));
+  },
+  fart() { // prout
+    wobble({ freq: 95, slideTo: 60, type: 'sawtooth', dur: 0.55, vol: 0.22, lfo: 34, lfoDepth: 35, filter: 380 });
+    noise({ dur: 0.5, vol: 0.12, freq: 220, q: 1.2, type: 'lowpass' });
+  },
+  boom() {
+    tone({ freq: 100, slideTo: 30, dur: 0.8, vol: 0.6 });
+    noise({ dur: 0.9, vol: 0.45, freq: 1500, sweepTo: 60, q: 0.5, type: 'lowpass' });
+    for (let i = 0; i < 6; i++) noise({ t: 0.1 + i * 0.08, dur: 0.05, vol: 0.12, freq: 4000 + Math.random() * 3000, q: 5 });
+  },
+  evil() { // mouhahaha
+    [0, 0.17, 0.34, 0.51].forEach((t, i) => wobble({ freq: 180 - i * 12, type: 'sawtooth', t, dur: 0.14, vol: 0.1, lfo: 9, lfoDepth: 12, filter: 1200 }));
+    [110, 131, 156].forEach(f => tone({ freq: f, t: 0.7, dur: 0.8, vol: 0.06, type: 'sawtooth' }));
+  },
+  angel() { // aaaah céleste
+    [523, 659, 784, 1047].forEach((f, i) => wobble({ freq: f, type: 'sine', t: i * 0.05, dur: 1.2, vol: 0.06, lfo: 5, lfoDepth: 4 }));
+    for (let i = 0; i < 6; i++) tone({ freq: 2093 + i * 200, t: 0.3 + i * 0.1, dur: 0.3, vol: 0.03 });
+  },
+};
+
 export function click() {
   tone({ freq: 700, dur: 0.04, vol: 0.08, type: 'triangle' });
 }

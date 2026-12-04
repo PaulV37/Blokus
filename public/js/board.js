@@ -95,6 +95,10 @@ export class BoardView {
     this.size = 0;
     this.raf = null;
     this.onLand = null;
+    this.remoteGhost = null;
+    this.texts = [];
+    this.zaps = [];
+    this.taps = [];
   }
 
   resize(cssSize) {
@@ -170,19 +174,94 @@ export class BoardView {
 
   shake(amount = 1) { this.shakeAmt = Math.max(this.shakeAmt, amount * this.cell * 0.18); this.invalidate(); }
 
+  // Pièce que l'adversaire est en train de placer : { cells, color, valid, name }.
+  setRemoteGhost(g) {
+    if (g) g.since = this.remoteGhost && this.remoteGhost.name === g.name ? this.remoteGhost.since : performance.now();
+    this.remoteGhost = g;
+    this.invalidate();
+  }
+
+  // Cercle à l'endroit où un joueur vient de toucher / cliquer.
+  tap(x, y, color) {
+    const c = this.cell;
+    this.taps.push({ x: this.frame + (x + 0.5) * c, y: this.frame + (y + 0.5) * c, color, t0: performance.now() });
+    this.invalidate();
+  }
+
+  // Texte qui jaillit puis s'envole (x, y en cases, flottants).
+  floatText(x, y, text, color, { scale = 1, delay = 0, dur = 1300, rise = 1.6 } = {}) {
+    this.texts.push({ x, y, text, color, scale, t0: performance.now() + delay, dur, rise });
+    this.invalidate();
+  }
+
+  // Éclairs le long des bords où deux couleurs se touchent. pairs : [[[x1,y1],[x2,y2]], …]
+  zap(pairs, color) {
+    const c = this.cell, f = this.frame;
+    const segs = pairs.map(([[ax, ay], [bx, by]]) => {
+      // Segment = côté commun entre les deux cases.
+      if (ax !== bx) {
+        const x = f + Math.max(ax, bx) * c;
+        return [x, f + ay * c, x, f + (ay + 1) * c];
+      }
+      const y = f + Math.max(ay, by) * c;
+      return [f + ax * c, y, f + (ax + 1) * c, y];
+    });
+    this.zaps.push({ segs, color, t0: performance.now(), dur: 650 });
+    for (const [x1, y1, x2, y2] of segs) {
+      this.burstPx((x1 + x2) / 2, (y1 + y2) / 2, color, 5, 1.1, true);
+    }
+    this.invalidate();
+  }
+
+  burstPx(cx, cy, color, n, power, sparkOnly = false) {
+    const c = this.cell;
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const v = (0.4 + Math.random() * 1.2) * c * 0.11 * power;
+      this.particles.push({
+        x: cx, y: cy, vx: Math.cos(a) * v, vy: Math.sin(a) * v - c * 0.05,
+        life: 1, decay: 0.025 + Math.random() * 0.02, size: c * (0.1 + Math.random() * 0.12),
+        rot: Math.random() * 6, vr: (Math.random() - 0.5) * 0.3, color,
+        spark: sparkOnly || Math.random() < 0.35,
+      });
+    }
+  }
+
   invalidate() {
     if (this.raf || !this.size) return;
     this.raf = requestAnimationFrame(t => { this.raf = null; this.draw(t); });
   }
 
+  // Couleurs des joueurs bloqués : leurs pièces passent en gris.
+  setOut(colors) {
+    const key = colors.join();
+    if (key === this.outKey) return;
+    this.outKey = key;
+    this.outColors = new Set(colors);
+    this.invalidate();
+  }
+
   sprite(color, opts = {}) {
-    const key = color + (opts.ghost ? 'g' : '') + (opts.invalid ? 'i' : '');
+    const key = color + (opts.ghost ? 'g' : '') + (opts.invalid ? 'i' : '') + (opts.dim ? 'd' : '');
     if (!this.sprites[key]) {
       const pad = Math.ceil(this.cell * 0.3);
       const s = Math.ceil(this.cell) + pad * 2;
       const cv = document.createElement('canvas');
       cv.width = cv.height = s;
-      drawTile(cv.getContext('2d'), pad, pad, this.cell, color, opts);
+      const sctx = cv.getContext('2d');
+      drawTile(sctx, pad, pad, this.cell, color, opts);
+      if (opts.dim) {
+        // Désature et assombrit la tuile (fonctionne sur tous les navigateurs).
+        const img = sctx.getImageData(0, 0, s, s);
+        const d = img.data;
+        for (let i = 0; i < d.length; i += 4) {
+          const l = 0.3 * d[i] + 0.59 * d[i + 1] + 0.11 * d[i + 2];
+          d[i] = (l * 0.8 + d[i] * 0.2) * 0.7;
+          d[i + 1] = (l * 0.8 + d[i + 1] * 0.2) * 0.7;
+          d[i + 2] = (l * 0.8 + d[i + 2] * 0.2) * 0.75;
+        }
+        sctx.putImageData(img, 0, 0);
+      }
       this.sprites[key] = { cv, pad };
     }
     return this.sprites[key];
@@ -273,7 +352,7 @@ export class BoardView {
     for (let i = 0; i < N * N; i++) {
       const v = this.board[i];
       if (v < 0 || this.hidden.has(i)) continue;
-      this.drawSprite(ctx, v, f + (i % N) * c, f + Math.floor(i / N) * c, {});
+      this.drawSprite(ctx, v, f + (i % N) * c, f + Math.floor(i / N) * c, this.outColors && this.outColors.has(v) ? { dim: true } : {});
     }
 
     // Halo du dernier coup.
@@ -351,6 +430,55 @@ export class BoardView {
     });
     if (this.ripples.length) busy = true;
 
+    // Pièce de l'adversaire en train d'être placée (en direct).
+    if (this.remoteGhost) {
+      const { cells, color, valid, name } = this.remoteGhost;
+      const appear = Math.min(1, (now - this.remoteGhost.since) / 250);
+      ctx.save();
+      ctx.globalAlpha = (valid ? 0.55 : 0.35) * appear;
+      for (const [x, y] of cells) {
+        if (x < 0 || y < 0 || x >= N || y >= N) continue;
+        this.drawSprite(ctx, color, f + x * c, f + y * c, { ghost: true });
+      }
+      ctx.globalAlpha = appear * (0.6 + 0.4 * Math.sin(now / 150));
+      ctx.setLineDash([c * 0.18, c * 0.12]);
+      ctx.lineDashOffset = -now / 40;
+      ctx.strokeStyle = COLORS[color].light;
+      ctx.lineWidth = Math.max(1.5, c * 0.07);
+      for (const [x, y] of cells) {
+        if (x < 0 || y < 0 || x >= N || y >= N) continue;
+        roundRect(ctx, f + x * c + 2, f + y * c + 2, c - 4, c - 4, c * 0.2);
+        ctx.stroke();
+      }
+      ctx.restore();
+      if (name) {
+        const top = Math.min(...cells.map(q => q[1]));
+        const xs = cells.map(q => q[0]);
+        const cx = f + ((Math.min(...xs) + Math.max(...xs) + 1) / 2) * c;
+        this.pill(ctx, cx, f + top * c - c * 0.55, name, color, appear);
+      }
+      busy = true;
+    }
+
+    // Touches / clics des joueurs.
+    this.taps = this.taps.filter(tp => {
+      const t = (now - tp.t0) / 700;
+      if (t >= 1) return false;
+      ctx.save();
+      ctx.strokeStyle = COLORS[tp.color].light;
+      for (const k of [0, 0.25]) {
+        const tt = Math.max(0, t - k);
+        ctx.globalAlpha = (1 - tt) * 0.9;
+        ctx.lineWidth = c * 0.12 * (1 - tt);
+        ctx.beginPath();
+        ctx.arc(tp.x, tp.y, c * (0.2 + tt * 1.4), 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+      return true;
+    });
+    if (this.taps.length) busy = true;
+
     // Fantôme de la pièce en cours de placement.
     if (this.ghost) {
       const { cells, color, valid } = this.ghost;
@@ -374,8 +502,46 @@ export class BoardView {
         }
         ctx.restore();
       }
+      // Points rapportés par la pièce.
+      if (this.ghost.label) {
+        const top = Math.min(...cells.map(q => q[1]));
+        const xs = cells.map(q => q[0]);
+        const cx = f + ((Math.min(...xs) + Math.max(...xs) + 1) / 2) * c;
+        this.pill(ctx, cx, f + top * c - c * 0.55 + bob, this.ghost.label, valid ? color : null, 1);
+      }
       busy = true;
     }
+
+    // Éclairs au contact d'une autre couleur.
+    this.zaps = this.zaps.filter(z => {
+      const t = (now - z.t0) / z.dur;
+      if (t >= 1) return false;
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.shadowColor = '#fff';
+      ctx.shadowBlur = c * 0.5;
+      for (const [x1, y1, x2, y2] of z.segs) {
+        const steps = 5;
+        const pts = [];
+        for (let i = 0; i <= steps; i++) {
+          const k = i / steps;
+          const j = i === 0 || i === steps ? 0 : (Math.random() - 0.5) * c * 0.35;
+          // Zigzag perpendiculaire au côté.
+          pts.push(x1 === x2 ? [x1 + j, y1 + (y2 - y1) * k] : [x1 + (x2 - x1) * k, y1 + j]);
+        }
+        for (const [w, col, a] of [[c * 0.16, COLORS[z.color].light, 0.7], [c * 0.06, '#ffffff', 1]]) {
+          ctx.globalAlpha = a * (1 - t) * (Math.random() < 0.15 ? 0.3 : 1);
+          ctx.strokeStyle = col;
+          ctx.lineWidth = w;
+          ctx.beginPath();
+          pts.forEach(([px, py], i) => (i ? ctx.lineTo(px, py) : ctx.moveTo(px, py)));
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+      return true;
+    });
+    if (this.zaps.length) busy = true;
 
     // Particules.
     if (this.particles.length) {
@@ -395,6 +561,65 @@ export class BoardView {
       busy = true;
     }
 
+    // Textes flottants (+5, BLOCAGE, BONUS…), toujours au premier plan.
+    if (this.texts.length) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      this.texts = this.texts.filter(tx => {
+        const t = (now - tx.t0) / tx.dur;
+        if (t >= 1) return false;
+        busy = true;
+        if (t < 0) return true;
+        const pop = t < 0.2 ? easeOutBack(t / 0.2) : 1;
+        const alpha = t > 0.7 ? 1 - (t - 0.7) / 0.3 : 1;
+        const px = f + tx.x * c;
+        const py = f + tx.y * c - easeOutCubic(t) * tx.rise * c;
+        const size = c * 0.9 * tx.scale * pop;
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, alpha);
+        ctx.translate(px, py);
+        ctx.rotate(Math.sin(t * 9) * 0.04 * tx.scale);
+        ctx.font = `700 ${size}px Fredoka, system-ui, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.lineJoin = 'round';
+        ctx.lineWidth = size * 0.22;
+        ctx.strokeStyle = 'rgba(10,12,30,0.9)';
+        ctx.strokeText(tx.text, 0, 0);
+        const g = ctx.createLinearGradient(0, -size / 2, 0, size / 2);
+        g.addColorStop(0, '#fff');
+        g.addColorStop(0.5, tx.color != null ? COLORS[tx.color].light : '#fff');
+        g.addColorStop(1, tx.color != null ? COLORS[tx.color].hex : '#ffd54a');
+        ctx.fillStyle = g;
+        ctx.fillText(tx.text, 0, 0);
+        ctx.restore();
+        return true;
+      });
+    }
+
     if (busy) this.invalidate();
+  }
+
+  // Étiquette arrondie (nom du joueur, points de la pièce).
+  pill(ctx, cx, cy, text, color, alpha) {
+    const c = this.cell;
+    const W = this.canvas.width;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.font = `600 ${c * 0.5}px Fredoka, system-ui, sans-serif`;
+    const w = ctx.measureText(text).width + c * 0.5;
+    const h = c * 0.75;
+    const x = Math.max(2, Math.min(W - w - 2, cx - w / 2));
+    const y = Math.max(2, cy - h / 2);
+    roundRect(ctx, x, y, w, h, h / 2);
+    ctx.fillStyle = color != null ? COLORS[color].dark : '#4a4f63';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+    ctx.lineWidth = Math.max(1, c * 0.04);
+    ctx.stroke();
+    ctx.fillStyle = '#fff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, x + w / 2, y + h / 2 + c * 0.02);
+    ctx.restore();
   }
 }

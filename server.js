@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { createGame, validateMove, applyMove } from './public/js/shared/game.js';
 import { chooseMove, AI_LEVELS } from './public/js/shared/ai.js';
+import { EMOTE_SET } from './public/js/shared/emotes.js';
 
 const PORT = process.env.PORT || 3000;
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
@@ -105,16 +106,23 @@ function scheduleAi(room) {
   const seat = room.seats[room.game.colorOwner[room.game.turn]];
   if (!seat || seat.type !== 'ai') return;
   room.aiTimer = setTimeout(() => {
-    room.aiTimer = null;
     const g = room.game;
-    if (room.status !== 'playing' || !g || g.finished) return;
-    const s = room.seats[g.colorOwner[g.turn]];
-    if (!s || s.type !== 'ai') return;
+    const s = g && room.seats[g.colorOwner[g.turn]];
+    if (room.status !== 'playing' || !g || g.finished || !s || s.type !== 'ai') { room.aiTimer = null; return; }
     const move = chooseMove(g, g.turn, s.aiLevel);
-    if (move) applyMove(g, move);
-    if (g.finished) room.status = 'finished';
-    sync(room);
-  }, 650 + Math.random() * 700);
+    if (!move) { room.aiTimer = null; return; }
+    // L'IA « montre » sa pièce un instant avant de la poser.
+    const seatIdx = g.colorOwner[g.turn];
+    broadcast(room, { t: 'hover', seat: seatIdx, color: g.turn, cells: move.cells, valid: true });
+    const hist = g.history.length;
+    room.aiTimer = setTimeout(() => {
+      room.aiTimer = null;
+      if (room.game !== g || g.finished || g.history.length !== hist || room.status !== 'playing') return;
+      applyMove(g, move);
+      if (g.finished) room.status = 'finished';
+      sync(room);
+    }, 550);
+  }, 400 + Math.random() * 500);
 }
 
 // Si l'hôte n'est plus là, un autre humain connecté prend la main.
@@ -295,13 +303,54 @@ function handle(ws, msg) {
       return sync(room);
     }
 
+    // Position de la pièce que le joueur actif est en train de placer, relayée aux autres.
+    case 'hover':
+    case 'tap': {
+      if (!room || room.status !== 'playing' || ws.seat < 0) return;
+      const g = room.game;
+      const myTurn = g.colorOwner[g.turn] === ws.seat;
+      // Le ping est permis à tout moment ; la pièce en direct seulement pendant son tour.
+      if (msg.t === 'hover' && !myTurn) return;
+      const now = Date.now();
+      const key = msg.t === 'tap' ? 'lastTap' : 'lastHover';
+      if (ws[key] && now - ws[key] < (msg.t === 'tap' ? 90 : 35)) return;
+      ws[key] = now;
+      const okCell = c => Array.isArray(c) && c.length === 2 && Number.isInteger(c[0]) && Number.isInteger(c[1]) &&
+        c[0] >= -5 && c[0] < 25 && c[1] >= -5 && c[1] < 25;
+      const myColor = myTurn ? g.turn : g.colorOwner.indexOf(ws.seat);
+      const out = { t: msg.t, seat: ws.seat, color: myColor };
+      if (msg.t === 'tap') {
+        if (!okCell(msg.cell)) return;
+        out.cell = [msg.cell[0], msg.cell[1]];
+      } else {
+        const cells = Array.isArray(msg.cells) && msg.cells.length >= 1 && msg.cells.length <= 5 && msg.cells.every(okCell)
+          ? msg.cells.map(c => [c[0], c[1]]) : null;
+        out.cells = cells;
+        out.valid = !!msg.valid;
+      }
+      for (const other of room.sockets) if (other !== ws) send(other, out);
+      return;
+    }
+
     case 'emote': {
       if (!room || ws.seat < 0) return;
       const now = Date.now();
-      if (ws.lastEmote && now - ws.lastEmote < 800) return;
+      if (ws.lastEmote && now - ws.lastEmote < 40) return; // simple anti-flood, imperceptible
       ws.lastEmote = now;
-      const e = ['👍', '😂', '😱', '😡', '🔥', '👏'].includes(msg.e) ? msg.e : null;
+      const e = EMOTE_SET.has(msg.e) ? msg.e : null;
       if (e) broadcast(room, { t: 'emote', seat: ws.seat, e });
+      return;
+    }
+
+    // Un joueur pointe une pièce (la sienne ou celle d'un adversaire).
+    case 'pingPiece': {
+      if (!room || !room.game || ws.seat < 0) return;
+      const now = Date.now();
+      if (ws.lastPingPiece && now - ws.lastPingPiece < 120) return;
+      ws.lastPingPiece = now;
+      const color = msg.color, pieceId = msg.pieceId;
+      if (![0, 1, 2, 3].includes(color) || !Number.isInteger(pieceId) || pieceId < 1 || pieceId > 21) return;
+      for (const other of room.sockets) if (other !== ws) send(other, { t: 'pingPiece', seat: ws.seat, color, pieceId });
       return;
     }
 
