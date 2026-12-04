@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0e1226">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="description" content="Joue au Blokus avec tes amis, en ligne ou sur le même appareil, contre des IA.">
+  <title>Blokus — en ligne entre amis</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+  <canvas id="bg-canvas" aria-hidden="true"></canvas>
+
+  <main id="app">
+    <!-- ACCUEIL -->
+    <section id="screen-home" class="screen active">
+      <h1 class="logo" aria-label="Blokus">
+        <span class="c0">B</span><span class="c1">L</span><span class="c2">O</span><span class="c3">K</span><span class="c0">U</span><span class="c1">S</span>
+      </h1>
+      <p class="tagline">Le jeu de stratégie où chaque coin compte.</p>
+
+      <div class="card home-card">
+        <label class="field">
+          <span>Ton pseudo</span>
+          <input id="input-name" maxlength="16" autocomplete="nickname" placeholder="Ex : Paul">
+        </label>
+
+        <button id="btn-create" class="btn primary big">
+          <span class="ico">🌐</span> Créer une partie en ligne
+        </button>
+
+        <div class="join-row">
+          <input id="input-code" maxlength="4" placeholder="CODE" autocapitalize="characters" autocomplete="off" spellcheck="false">
+          <button id="btn-join" class="btn secondary">Rejoindre</button>
+        </div>
+
+        <div class="sep"><span>ou</span></div>
+
+        <button id="btn-local" class="btn ghost big">
+          <span class="ico">📱</span> Jouer sur cet appareil
+        </button>
+      </div>
+
+      <button id="btn-rules" class="link-btn">📖 Règles du jeu</button>
+    </section>
+
+    <!-- SALON -->
+    <section id="screen-lobby" class="screen">
+      <div class="card lobby-card">
+        <header class="lobby-head">
+          <button id="btn-lobby-back" class="icon-btn" aria-label="Retour">←</button>
+          <h2 id="lobby-title">Nouvelle partie</h2>
+        </header>
+
+        <div id="invite" class="invite" hidden>
+          <p>Code de la partie</p>
+          <div id="invite-code" class="invite-code">----</div>
+          <div class="invite-actions">
+            <button id="btn-share" class="btn secondary small">🔗 Inviter des amis</button>
+          </div>
+        </div>
+
+        <div class="np-block">
+          <p class="label">Nombre de joueurs</p>
+          <div id="np-select" class="segmented" role="radiogroup">
+            <button data-n="2">2</button><button data-n="3">3</button><button data-n="4">4</button>
+          </div>
+          <div id="double-block" hidden>
+            <p class="label" style="margin-top:12px">Couleurs par joueur</p>
+            <div id="double-select" class="segmented two" role="radiogroup">
+              <button data-double="0">1 couleur</button><button data-double="1">2 couleurs</button>
+            </div>
+          </div>
+          <p id="np-hint" class="hint"></p>
+        </div>
+
+        <ul id="seat-list" class="seat-list"></ul>
+
+        <button id="btn-start" class="btn primary big">▶ Lancer la partie</button>
+        <p id="lobby-wait" class="hint center"></p>
+      </div>
+    </section>
+
+    <!-- PARTIE -->
+    <section id="screen-game" class="screen">
+      <div class="game">
+        <header class="topbar">
+          <button id="btn-menu" class="icon-btn" aria-label="Menu">☰</button>
+          <div id="players" class="players"></div>
+          <button id="btn-sound" class="icon-btn" aria-label="Son">🔊</button>
+        </header>
+
+        <div id="board-wrap" class="board-wrap">
+          <canvas id="board"></canvas>
+          <div id="turn-banner" class="turn-banner"></div>
+        </div>
+
+        <aside class="side">
+          <div id="status" class="status"></div>
+          <div class="controls">
+            <button id="btn-rot-l" class="ctrl" title="Tourner à gauche (Q)">⟲</button>
+            <button id="btn-rot-r" class="ctrl" title="Tourner à droite (R)">⟳</button>
+            <button id="btn-flip" class="ctrl" title="Retourner (F)">⇋</button>
+            <button id="btn-place" class="ctrl place" title="Poser (Entrée)" disabled>✔ Poser</button>
+          </div>
+          <div id="tray" class="tray"></div>
+          <div id="emotes" class="emotes" hidden>
+            <button>👍</button><button>😂</button><button>😱</button><button>😡</button><button>🔥</button><button>👏</button>
+          </div>
+          <p class="kbd-hint">Clic : poser · Molette / R : tourner · F : retourner · Échap : annuler</p>
+        </aside>
+      </div>
+    </section>
+  </main>
+
+  <div id="modal" class="modal" hidden>
+    <div class="modal-card">
+      <button id="modal-close" class="icon-btn modal-x" aria-label="Fermer">✕</button>
+      <div id="modal-body"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+  <canvas id="fx-canvas" aria-hidden="true"></canvas>
+
+  <template id="tpl-rules">
+    <h2>Règles du Blokus</h2>
+    <ul class="rules">
+      <li><b>But :</b> poser un maximum de tes 21 pièces sur le plateau de 20×20.</li>
+      <li><b>Départ :</b> ta première pièce doit couvrir <b>ton coin</b> du plateau (case marquée de ta couleur).</li>
+      <li><b>Ordre :</b> bleu, jaune, rouge, vert.</li>
+      <li><b>Placement :</b> chaque nouvelle pièce doit toucher une pièce de ta couleur <b>par un coin</b>, et <b>jamais par un côté</b>. Tu peux toucher les autres couleurs comme tu veux.</li>
+      <li><b>Blocage :</b> si tu ne peux plus rien poser, tu passes ton tour automatiquement jusqu'à la fin.</li>
+      <li><b>Score :</b> −1 par carré non posé. +15 si tu poses tes 21 pièces, +20 si le carré seul est posé en dernier.</li>
+      <li><b>À 2 joueurs :</b> au choix, duel bleu contre rouge depuis des coins opposés, ou chacun joue deux couleurs (bleu + rouge contre jaune + vert, scores additionnés).</li>
+      <li><b>À 3 joueurs :</b> bleu, jaune et rouge s'affrontent, le vert n'est pas joué.</li>
+    </ul>
+    <h3>Commandes</h3>
+    <ul class="rules">
+      <li>🖱️ <b>Ordinateur :</b> choisis une pièce, survole le plateau, clique pour poser. Molette ou <kbd>R</kbd> pour tourner, <kbd>F</kbd> pour retourner, flèches + <kbd>Entrée</kbd> au clavier.</li>
+      <li>👆 <b>Téléphone :</b> choisis une pièce, touche le plateau puis fais-la glisser du doigt, et appuie sur <b>✔ Poser</b>.</li>
+    </ul>
+  </template>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

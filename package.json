@@ -1,0 +1,17 @@
+{
+  "name": "blokus-online",
+  "version": "1.0.0",
+  "description": "Blokus jouable dans le navigateur, en local ou en ligne avec des amis et des IA.",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/rules.test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

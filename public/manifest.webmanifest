@@ -1,0 +1,12 @@
+{
+  "name": "Blokus entre amis",
+  "short_name": "Blokus",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0e1226",
+  "theme_color": "#0e1226",
+  "icons": [
+    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

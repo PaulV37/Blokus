@@ -1,0 +1,195 @@
+// Moteur de règles du Blokus. État 100 % JSON pour pouvoir circuler sur le réseau.
+import { BOARD_SIZE as N, CORNERS, PIECES, PIECE_BY_ID, shapeKey } from './pieces.js';
+
+// Couleurs contrôlées par chaque joueur (siège).
+// 2 joueurs, au choix :
+//   - duel : bleu (haut gauche) contre rouge (bas droite), coins opposés ;
+//   - double (règle officielle) : bleu + rouge contre jaune + vert.
+// 3 joueurs : bleu, jaune, rouge ; le vert n'est pas joué.
+export function seatColors(numPlayers, double = false) {
+  if (numPlayers === 2) return double ? [[0, 2], [1, 3]] : [[0], [2]];
+  if (numPlayers === 3) return [[0], [1], [2]];
+  return [[0], [1], [2], [3]];
+}
+
+// Couleurs de chaque siège pour une partie donnée.
+export function gameSeatColors(state) {
+  return seatColors(state.numPlayers, state.double);
+}
+
+export function createGame(numPlayers, { double = false } = {}) {
+  double = numPlayers === 2 && !!double;
+  const colorOwner = [-1, -1, -1, -1];
+  seatColors(numPlayers, double).forEach((cols, s) => cols.forEach(c => { colorOwner[c] = s; }));
+  const colorsInPlay = [0, 1, 2, 3].filter(c => colorOwner[c] >= 0);
+  return {
+    id: Math.random().toString(36).slice(2, 10),
+    numPlayers,
+    double,
+    board: new Array(N * N).fill(-1),
+    colorOwner,
+    colorsInPlay,
+    remaining: [0, 1, 2, 3].map(c => (colorOwner[c] >= 0 ? PIECES.map(p => p.id) : [])),
+    placed: [0, 0, 0, 0],
+    lastPiece: [null, null, null, null],
+    out: [0, 1, 2, 3].map(c => colorOwner[c] < 0),
+    turn: colorsInPlay[0],
+    history: [],
+    finished: false,
+    scores: null,
+  };
+}
+
+const inside = (x, y) => x >= 0 && y >= 0 && x < N && y < N;
+
+export function canPlace(state, color, cells) {
+  const b = state.board;
+  const first = state.placed[color] === 0;
+  let touch = false;
+  for (const [x, y] of cells) {
+    if (!inside(x, y)) return false;
+    const i = y * N + x;
+    if (b[i] !== -1) return false;
+    if ((x > 0 && b[i - 1] === color) || (x < N - 1 && b[i + 1] === color) ||
+        (y > 0 && b[i - N] === color) || (y < N - 1 && b[i + N] === color)) return false;
+    if (touch) continue;
+    if (first) {
+      if (x === CORNERS[color][0] && y === CORNERS[color][1]) touch = true;
+    } else if (
+      (x > 0 && y > 0 && b[i - N - 1] === color) || (x < N - 1 && y > 0 && b[i - N + 1] === color) ||
+      (x > 0 && y < N - 1 && b[i + N - 1] === color) || (x < N - 1 && y < N - 1 && b[i + N + 1] === color)
+    ) touch = true;
+  }
+  return touch;
+}
+
+// Cases vides où la couleur peut s'accrocher par un coin.
+export function getAnchors(state, color) {
+  const b = state.board;
+  if (state.placed[color] === 0) {
+    const [cx, cy] = CORNERS[color];
+    return b[cy * N + cx] === -1 ? [[cx, cy]] : [];
+  }
+  const out = [];
+  for (let y = 0; y < N; y++) {
+    for (let x = 0; x < N; x++) {
+      const i = y * N + x;
+      if (b[i] !== -1) continue;
+      if ((x > 0 && b[i - 1] === color) || (x < N - 1 && b[i + 1] === color) ||
+          (y > 0 && b[i - N] === color) || (y < N - 1 && b[i + N] === color)) continue;
+      if ((x > 0 && y > 0 && b[i - N - 1] === color) || (x < N - 1 && y > 0 && b[i - N + 1] === color) ||
+          (x > 0 && y < N - 1 && b[i + N - 1] === color) || (x < N - 1 && y < N - 1 && b[i + N + 1] === color)) {
+        out.push([x, y]);
+      }
+    }
+  }
+  return out;
+}
+
+// Liste les coups légaux. opts.any : s'arrête au premier ; opts.pieces : limite aux pièces données.
+export function generateMoves(state, color, opts = {}) {
+  const anchors = getAnchors(state, color);
+  const moves = [];
+  if (!anchors.length) return moves;
+  const pieceIds = opts.pieces || state.remaining[color];
+  for (const pid of pieceIds) {
+    const piece = PIECE_BY_ID[pid];
+    const seen = new Set();
+    for (let oi = 0; oi < piece.orientations.length; oi++) {
+      const orient = piece.orientations[oi];
+      for (const [ax, ay] of anchors) {
+        for (const [cx, cy] of orient) {
+          const ox = ax - cx, oy = ay - cy;
+          const k = oi * 10000 + (ox + 50) * 100 + (oy + 50);
+          if (seen.has(k)) continue;
+          seen.add(k);
+          const cells = orient.map(([x, y]) => [x + ox, y + oy]);
+          if (canPlace(state, color, cells)) {
+            moves.push({ pieceId: pid, cells });
+            if (opts.any) return moves;
+          }
+        }
+      }
+    }
+  }
+  return moves;
+}
+
+export function hasAnyMove(state, color) {
+  return state.remaining[color].length > 0 && generateMoves(state, color, { any: true }).length > 0;
+}
+
+// Vérifie un coup venant d'un client. Renvoie null si OK, sinon un message d'erreur.
+export function validateMove(state, move) {
+  if (state.finished) return 'La partie est terminée.';
+  const color = state.turn;
+  if (!move || typeof move !== 'object') return 'Coup invalide.';
+  const piece = PIECE_BY_ID[move.pieceId];
+  if (!piece) return 'Pièce inconnue.';
+  if (!state.remaining[color].includes(piece.id)) return 'Pièce déjà posée.';
+  const cells = move.cells;
+  if (!Array.isArray(cells) || cells.length !== piece.size) return 'Forme invalide.';
+  for (const c of cells) {
+    if (!Array.isArray(c) || c.length !== 2 || !Number.isInteger(c[0]) || !Number.isInteger(c[1])) return 'Forme invalide.';
+  }
+  if (!piece.keys.has(shapeKey(cells))) return 'Forme invalide.';
+  if (!canPlace(state, color, cells)) {
+    return state.placed[color] === 0
+      ? 'La première pièce doit couvrir ton coin de départ.'
+      : 'La pièce doit toucher ta couleur par un coin, jamais par un côté.';
+  }
+  return null;
+}
+
+// Applique un coup déjà validé puis passe au joueur suivant.
+export function applyMove(state, move) {
+  const color = state.turn;
+  const cells = move.cells.map(([x, y]) => [x, y]);
+  for (const [x, y] of cells) state.board[y * N + x] = color;
+  state.remaining[color] = state.remaining[color].filter(id => id !== move.pieceId);
+  state.placed[color]++;
+  state.lastPiece[color] = move.pieceId;
+  state.history.push({ c: color, p: move.pieceId, cells });
+  advanceTurn(state);
+  return state;
+}
+
+// Passe au prochain joueur capable de jouer ; les joueurs bloqués passent automatiquement.
+export function advanceTurn(state) {
+  const order = state.colorsInPlay;
+  const idx = order.indexOf(state.turn);
+  for (let i = 1; i <= order.length; i++) {
+    const c = order[(idx + i) % order.length];
+    if (state.out[c]) continue;
+    if (!hasAnyMove(state, c)) {
+      state.out[c] = true;
+      state.history.push({ c, pass: true, done: state.remaining[c].length === 0 });
+      continue;
+    }
+    state.turn = c;
+    return;
+  }
+  state.finished = true;
+  state.scores = computeScores(state);
+}
+
+export function remainingSquares(state, color) {
+  return state.remaining[color].reduce((s, id) => s + PIECE_BY_ID[id].size, 0);
+}
+
+// -1 par carré non posé ; +15 si tout est posé ; +20 si le carré seul a été posé en dernier.
+export function colorScore(state, color) {
+  if (state.remaining[color].length === 0) return state.lastPiece[color] === 1 ? 20 : 15;
+  return -remainingSquares(state, color);
+}
+
+export function computeScores(state) {
+  const colors = [0, 1, 2, 3].map(c => (state.colorOwner[c] >= 0 ? colorScore(state, c) : null));
+  const seats = gameSeatColors(state).map(cols => cols.reduce((s, c) => s + colors[c], 0));
+  const ranking = seats
+    .map((score, seat) => ({ seat, score }))
+    .sort((a, b) => b.score - a.score);
+  let rank = 0;
+  ranking.forEach((r, i) => { if (i === 0 || r.score !== ranking[i - 1].score) rank = i + 1; r.rank = rank; });
+  return { colors, seats, ranking };
+}

@@ -1,0 +1,347 @@
+// Serveur Blokus : sert le site statique et gère les parties en ligne par WebSocket.
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { WebSocketServer } from 'ws';
+import { createGame, validateMove, applyMove } from './public/js/shared/game.js';
+import { chooseMove, AI_LEVELS } from './public/js/shared/ai.js';
+
+const PORT = process.env.PORT || 3000;
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
+const MAX_ROOMS = 500;
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.json': 'application/json',
+  '.webmanifest': 'application/manifest+json',
+};
+
+// ---------- Serveur HTTP statique ----------
+const server = http.createServer((req, res) => {
+  const url = new URL(req.url, 'http://x');
+  if (url.pathname === '/health') { res.writeHead(200); res.end('ok'); return; }
+  let rel = decodeURIComponent(url.pathname);
+  if (rel.endsWith('/')) rel += 'index.html';
+  const file = path.normalize(path.join(ROOT, rel));
+  if (!file.startsWith(ROOT)) { res.writeHead(403); res.end(); return; }
+  fs.readFile(file, (err, data) => {
+    if (err) {
+      // Toute route inconnue renvoie l'application (liens d'invitation).
+      fs.readFile(path.join(ROOT, 'index.html'), (e2, html) => {
+        if (e2) { res.writeHead(404); res.end('Not found'); return; }
+        res.writeHead(200, { 'Content-Type': MIME['.html'], 'Cache-Control': 'no-cache' });
+        res.end(html);
+      });
+      return;
+    }
+    res.writeHead(200, {
+      'Content-Type': MIME[path.extname(file)] || 'application/octet-stream',
+      'Cache-Control': 'no-cache',
+    });
+    res.end(data);
+  });
+});
+
+// ---------- Salons ----------
+const rooms = new Map();
+const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+
+function newCode() {
+  for (;;) {
+    let c = '';
+    for (let i = 0; i < 4; i++) c += CODE_CHARS[crypto.randomInt(CODE_CHARS.length)];
+    if (!rooms.has(c)) return c;
+  }
+}
+const newToken = () => crypto.randomBytes(12).toString('hex');
+const cleanName = n => String(n || '').replace(/[<>]/g, '').trim().slice(0, 16) || 'Joueur';
+
+function makeSeat() {
+  return { type: 'open', name: '', token: null, aiLevel: 'medium', ws: null };
+}
+
+function publicRoom(room) {
+  return {
+    code: room.code,
+    status: room.status,
+    numPlayers: room.numPlayers,
+    double: room.double,
+    host: room.host,
+    seats: room.seats.map(s => ({
+      type: s.type,
+      name: s.type === 'ai' ? `IA ${AI_LEVELS[s.aiLevel]}` : s.name,
+      humanName: s.name,
+      aiLevel: s.aiLevel,
+      connected: s.type === 'ai' || !!(s.ws && s.ws.readyState === 1),
+      wasHuman: !!s.token,
+    })),
+    game: room.game,
+  };
+}
+
+function send(ws, msg) {
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg));
+}
+
+function broadcast(room, msg) {
+  for (const ws of room.sockets) send(ws, msg);
+}
+
+function sync(room) {
+  room.lastActivity = Date.now();
+  broadcast(room, { t: 'room', room: publicRoom(room) });
+  scheduleAi(room);
+}
+
+function scheduleAi(room) {
+  if (room.status !== 'playing' || !room.game || room.game.finished || room.aiTimer) return;
+  const seat = room.seats[room.game.colorOwner[room.game.turn]];
+  if (!seat || seat.type !== 'ai') return;
+  room.aiTimer = setTimeout(() => {
+    room.aiTimer = null;
+    const g = room.game;
+    if (room.status !== 'playing' || !g || g.finished) return;
+    const s = room.seats[g.colorOwner[g.turn]];
+    if (!s || s.type !== 'ai') return;
+    const move = chooseMove(g, g.turn, s.aiLevel);
+    if (move) applyMove(g, move);
+    if (g.finished) room.status = 'finished';
+    sync(room);
+  }, 650 + Math.random() * 700);
+}
+
+// Si l'hôte n'est plus là, un autre humain connecté prend la main.
+function ensureHost(room) {
+  const alive = s => s && s.type === 'human' && s.ws && s.ws.readyState === 1;
+  if (alive(room.seats[room.host])) return;
+  const h = room.seats.findIndex(alive);
+  if (h >= 0) room.host = h;
+}
+
+function resizeSeats(room, n) {
+  room.numPlayers = n;
+  while (room.seats.length < n) room.seats.push(makeSeat());
+  while (room.seats.length > n) {
+    const s = room.seats.pop();
+    if (s.ws) { s.ws.seat = -1; send(s.ws, { t: 'joined', code: room.code, token: s.ws.token, seat: -1 }); }
+  }
+}
+
+function startGame(room) {
+  if (room.seats.some(s => s.type === 'open')) return 'Tous les sièges doivent être occupés (ami ou IA).';
+  clearTimeout(room.aiTimer); room.aiTimer = null;
+  room.game = createGame(room.numPlayers, { double: room.double });
+  room.status = 'playing';
+  return null;
+}
+
+// ---------- WebSocket ----------
+const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 16 * 1024 });
+
+wss.on('connection', ws => {
+  ws.isAlive = true;
+  ws.room = null;
+  ws.seat = -1;
+  ws.on('pong', () => { ws.isAlive = true; });
+
+  ws.on('message', raw => {
+    let msg;
+    try { msg = JSON.parse(raw); } catch { return; }
+    try { handle(ws, msg); } catch (e) {
+      console.error(e);
+      send(ws, { t: 'error', msg: 'Erreur serveur.' });
+    }
+  });
+
+  ws.on('close', () => {
+    const room = ws.room;
+    if (!room) return;
+    room.sockets.delete(ws);
+    const seat = room.seats[ws.seat];
+    if (seat && seat.ws === ws) seat.ws = null;
+    ensureHost(room);
+    sync(room);
+  });
+});
+
+function attach(ws, room, seatIdx, token) {
+  if (ws.room && ws.room !== room) ws.room.sockets.delete(ws);
+  ws.room = room;
+  ws.seat = seatIdx;
+  ws.token = token;
+  room.sockets.add(ws);
+  send(ws, { t: 'joined', code: room.code, token, seat: seatIdx });
+}
+
+function handle(ws, msg) {
+  const room = ws.room;
+  const isHost = room && ws.seat === room.host;
+
+  switch (msg.t) {
+    case 'create': {
+      if (rooms.size >= MAX_ROOMS) return send(ws, { t: 'error', msg: 'Serveur plein, réessaie plus tard.' });
+      const n = [2, 3, 4].includes(msg.numPlayers) ? msg.numPlayers : 4;
+      const r = {
+        code: newCode(), status: 'lobby', numPlayers: n, double: !!msg.double, host: 0,
+        seats: [], sockets: new Set(), game: null, aiTimer: null, lastActivity: Date.now(),
+      };
+      resizeSeats(r, n);
+      const token = newToken();
+      Object.assign(r.seats[0], { type: 'human', name: cleanName(msg.name), token, ws });
+      rooms.set(r.code, r);
+      attach(ws, r, 0, token);
+      return sync(r);
+    }
+
+    case 'join': {
+      const r = rooms.get(String(msg.code || '').toUpperCase());
+      if (!r) return send(ws, { t: 'error', msg: 'Partie introuvable. Vérifie le code.', fatal: true });
+      // Reconnexion avec un jeton connu.
+      const idx = msg.token ? r.seats.findIndex(s => s.token === msg.token) : -1;
+      if (idx >= 0) {
+        const s = r.seats[idx];
+        if (s.ws && s.ws !== ws) { s.ws.seat = -1; }
+        s.ws = ws;
+        s.type = 'human';
+        if (msg.name) s.name = cleanName(msg.name);
+        attach(ws, r, idx, msg.token);
+        return sync(r);
+      }
+      const open = r.status === 'lobby' ? r.seats.findIndex(s => s.type === 'open') : -1;
+      const token = newToken();
+      if (open >= 0) {
+        Object.assign(r.seats[open], { type: 'human', name: cleanName(msg.name), token, ws });
+        attach(ws, r, open, token);
+      } else {
+        attach(ws, r, -1, token); // spectateur
+        send(ws, { t: 'toast', msg: r.status === 'lobby' ? 'Partie complète : tu regardes en spectateur.' : 'Partie déjà lancée : tu regardes en spectateur.' });
+      }
+      return sync(r);
+    }
+
+    case 'setNumPlayers': {
+      if (!isHost || room.status !== 'lobby') return;
+      if (![2, 3, 4].includes(msg.n)) return;
+      resizeSeats(room, msg.n);
+      return sync(room);
+    }
+
+    case 'setDouble': {
+      if (!isHost || room.status !== 'lobby') return;
+      room.double = !!msg.double;
+      return sync(room);
+    }
+
+    case 'setSeat': {
+      if (!room) return;
+      const s = room.seats[msg.seat];
+      if (!s || msg.seat === room.host) return;
+      const connected = s.ws && s.ws.readyState === 1;
+      if (room.status === 'lobby') {
+        if (!isHost) return;
+        if (s.type === 'human' && connected) {
+          if (msg.type !== 'kick') return;
+          send(s.ws, { t: 'kicked' });
+          s.ws.room = null;
+          room.sockets.delete(s.ws);
+          Object.assign(s, makeSeat());
+          return sync(room);
+        }
+        if (msg.type === 'ai') { s.type = 'ai'; s.aiLevel = AI_LEVELS[msg.aiLevel] ? msg.aiLevel : 'medium'; s.token = null; }
+        else if (msg.type === 'open' || msg.type === 'kick') Object.assign(s, makeSeat());
+        return sync(room);
+      }
+      // En cours de partie : n'importe quel joueur peut remplacer un absent par une IA.
+      if (ws.seat < 0) return;
+      if (msg.type === 'ai' && s.type === 'human' && !connected) {
+        s.type = 'ai';
+        s.aiLevel = AI_LEVELS[msg.aiLevel] ? msg.aiLevel : 'medium';
+        broadcast(room, { t: 'toast', msg: `${s.name} est remplacé·e par une IA.` });
+        return sync(room);
+      }
+      return;
+    }
+
+    case 'start': {
+      if (!isHost || room.status === 'playing') return;
+      const err = startGame(room);
+      if (err) return send(ws, { t: 'error', msg: err });
+      return sync(room);
+    }
+
+    case 'backToLobby': {
+      if (!isHost) return;
+      clearTimeout(room.aiTimer); room.aiTimer = null;
+      room.status = 'lobby';
+      room.game = null;
+      return sync(room);
+    }
+
+    case 'move': {
+      if (!room || room.status !== 'playing') return;
+      const g = room.game;
+      if (g.colorOwner[g.turn] !== ws.seat) return send(ws, { t: 'error', msg: "Ce n'est pas ton tour." });
+      const err = validateMove(g, msg.move);
+      if (err) return send(ws, { t: 'error', msg: err });
+      applyMove(g, msg.move);
+      if (g.finished) room.status = 'finished';
+      return sync(room);
+    }
+
+    case 'emote': {
+      if (!room || ws.seat < 0) return;
+      const now = Date.now();
+      if (ws.lastEmote && now - ws.lastEmote < 800) return;
+      ws.lastEmote = now;
+      const e = ['👍', '😂', '😱', '😡', '🔥', '👏'].includes(msg.e) ? msg.e : null;
+      if (e) broadcast(room, { t: 'emote', seat: ws.seat, e });
+      return;
+    }
+
+    case 'leave': {
+      if (!room) return;
+      room.sockets.delete(ws);
+      const s = room.seats[ws.seat];
+      if (s && s.ws === ws) {
+        s.ws = null;
+        if (room.status === 'lobby' && ws.seat !== room.host) Object.assign(s, makeSeat());
+        else if (room.status === 'playing') { s.type = 'ai'; s.aiLevel = 'medium'; s.token = null; broadcast(room, { t: 'toast', msg: `${s.name} a quitté la partie, une IA prend le relais.` }); }
+      }
+      ws.room = null; ws.seat = -1;
+      ensureHost(room);
+      return sync(room);
+    }
+  }
+}
+
+// Ping pour garder les connexions actives derrière les proxys.
+setInterval(() => {
+  for (const ws of wss.clients) {
+    if (!ws.isAlive) { ws.terminate(); continue; }
+    ws.isAlive = false;
+    ws.ping();
+  }
+}, 25000);
+
+// Nettoyage des salons abandonnés.
+setInterval(() => {
+  const now = Date.now();
+  for (const [code, r] of rooms) {
+    if (r.sockets.size === 0 && now - r.lastActivity > 30 * 60 * 1000) {
+      clearTimeout(r.aiTimer);
+      rooms.delete(code);
+    }
+  }
+}, 5 * 60 * 1000);
+
+server.listen(PORT, () => {
+  console.log(`Blokus prêt sur http://localhost:${PORT}`);
+});
+
