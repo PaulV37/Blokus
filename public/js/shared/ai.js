@@ -8,6 +8,21 @@ export const AI_LEVELS = {
   hard: 'Difficile',
 };
 
+// Prénoms des IA, selon l'âge : facile 0-25 ans, moyen 25-50 ans, difficile 50-100 ans.
+export const AI_NAMES = {
+  easy: ['Léo', 'Jade', 'Gabriel', 'Louise', 'Raphaël', 'Emma', 'Arthur', 'Ambre', 'Hugo', 'Lina', 'Nathan', 'Chloé', 'Lucas', 'Inès', 'Tom', 'Rose', 'Noah', 'Mia', 'Enzo', 'Manon'],
+  medium: ['Julien', 'Céline', 'Nicolas', 'Aurélie', 'Sébastien', 'Émilie', 'Thomas', 'Sandrine', 'Kévin', 'Laetitia', 'Maxime', 'Élodie', 'Romain', 'Stéphanie', 'Mathieu', 'Audrey', 'Guillaume', 'Virginie', 'Jérémy', 'Camille'],
+  hard: ['Bernard', 'Monique', 'Jean-Pierre', 'Françoise', 'Gérard', 'Jacqueline', 'Michel', 'Martine', 'Patrick', 'Josiane', 'Roger', 'Odette', 'Daniel', 'Simone', 'Christian', 'Ginette', 'Jean-Claude', 'Colette', 'Marcel', 'Huguette'],
+};
+
+// Tire un prénom du bon âge, différent de ceux déjà pris dans la partie.
+export function pickAiName(level, taken = []) {
+  const list = AI_NAMES[level] || AI_NAMES.medium;
+  const free = list.filter(n => !taken.includes(n));
+  const pool = free.length ? free : list;
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+
 const CENTER = (N - 1) / 2;
 
 function cheapScore(state, color, move) {

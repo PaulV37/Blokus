@@ -2,7 +2,7 @@ import { BOARD_SIZE as N, COLORS, PIECES, PIECE_BY_ID, transform, shapeKey } fro
 import {
   createGame, validateMove, applyMove, canPlace, getAnchors, generateMoves, seatColors, gameSeatColors, colorScore,
 } from './shared/game.js';
-import { chooseMove, AI_LEVELS } from './shared/ai.js';
+import { chooseMove, AI_LEVELS, pickAiName } from './shared/ai.js';
 import * as sfx from './audio.js';
 import { BoardView, drawTile } from './board.js';
 import { EMOTES } from './shared/emotes.js';
@@ -212,6 +212,12 @@ function renderLobby() {
   const room = S.room;
   const n = online ? room.numPlayers : S.local.numPlayers;
   const double = n === 2 && !!(online ? room.double : S.local.double);
+  if (!online) {
+    // Chaque IA locale reçoit un prénom (de l'âge correspondant à son niveau).
+    for (const s of S.local.seats) {
+      if (s.type === 'ai' && !s.aiName) s.aiName = pickAiName(s.aiLevel, S.local.seats.filter(o => o !== s && o.type === 'ai').map(o => o.aiName));
+    }
+  }
   const canEdit = !online || S.mySeat === room.host;
 
   $('#lobby-title').textContent = online ? 'Partie en ligne' : 'Partie sur cet appareil';
@@ -247,7 +253,7 @@ function renderLobby() {
       li.innerHTML = `${dots}
         <div class="who">${s.type === 'human'
           ? `<input data-name="${i}" maxlength="16" placeholder="Joueur ${i + 1}" value="${esc(s.name)}">`
-          : `<b>IA ${AI_LEVELS[s.aiLevel]}</b>`}
+          : `<b>🤖 ${esc(s.aiName)}</b>`}
           ${colorPicker(i, pref, prefs, cols, true)}</div>
         <select data-seat="${i}"><option value="human"${val === 'human' ? ' selected' : ''}>👤 Humain</option>${aiOptions(val)}</select>`;
     } else {
@@ -325,7 +331,13 @@ $('#seat-list').addEventListener('change', e => {
     } else {
       const s = S.local.seats[i];
       if (v === 'human') { s.type = 'human'; }
-      else { s.type = 'ai'; s.aiLevel = v.slice(3); }
+      else {
+        const level = v.slice(3);
+        if (s.type !== 'ai' || s.aiLevel !== level || !s.aiName) {
+          s.aiName = pickAiName(level, S.local.seats.filter(o => o !== s && o.type === 'ai').map(o => o.aiName));
+        }
+        s.type = 'ai'; s.aiLevel = level;
+      }
       renderLobby();
     }
   }
@@ -367,7 +379,7 @@ function startLocal() {
     type: s.type,
     aiLevel: s.aiLevel,
     connected: true,
-    name: s.type === 'ai' ? `IA ${AI_LEVELS[s.aiLevel]}` : (s.name || `Joueur ${i + 1}`),
+    name: s.type === 'ai' ? s.aiName : (s.name || `Joueur ${i + 1}`),
   }));
   S.game = createGame(n, { double: S.local.double, shuffle: true, prefs: S.local.seats.slice(0, n).map(x => x.colorPref) });
   S.clockOffset = 0;

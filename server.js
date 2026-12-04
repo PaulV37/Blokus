@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { createGame, validateMove, applyMove, seatColors } from './public/js/shared/game.js';
-import { chooseMove, AI_LEVELS } from './public/js/shared/ai.js';
+import { chooseMove, AI_LEVELS, pickAiName } from './public/js/shared/ai.js';
 import { EMOTE_SET } from './public/js/shared/emotes.js';
 import { botSnapshot, botReactions, pickBotEmotes, SLOW_TURN_MS, slowEmote } from './public/js/shared/botchat.js';
 
@@ -65,6 +65,16 @@ function newCode() {
 const newToken = () => crypto.randomBytes(12).toString('hex');
 const cleanName = n => String(n || '').replace(/[<>]/g, '').trim().slice(0, 16) || 'Joueur';
 
+// Transforme un siège en IA ; un nouveau prénom si le niveau change.
+function makeAi(room, s, level) {
+  level = AI_LEVELS[level] ? level : 'medium';
+  if (s.type !== 'ai' || s.aiLevel !== level || !s.aiName) {
+    s.aiName = pickAiName(level, room.seats.filter(o => o !== s && o.type === 'ai').map(o => o.aiName));
+  }
+  s.type = 'ai';
+  s.aiLevel = level;
+}
+
 function makeSeat() {
   return { type: 'open', name: '', token: null, aiLevel: 'medium', ws: null, colorPref: -1 };
 }
@@ -78,7 +88,7 @@ function publicRoom(room) {
     host: room.host,
     seats: room.seats.map(s => ({
       type: s.type,
-      name: s.type === 'ai' ? `IA ${AI_LEVELS[s.aiLevel]}` : s.name,
+      name: s.type === 'ai' ? (s.aiName || `IA ${AI_LEVELS[s.aiLevel]}`) : s.name,
       humanName: s.name,
       aiLevel: s.aiLevel,
       colorPref: s.colorPref,
@@ -314,15 +324,14 @@ function handle(ws, msg) {
           Object.assign(s, makeSeat());
           return sync(room);
         }
-        if (msg.type === 'ai') { s.type = 'ai'; s.aiLevel = AI_LEVELS[msg.aiLevel] ? msg.aiLevel : 'medium'; s.token = null; }
+        if (msg.type === 'ai') { makeAi(room, s, msg.aiLevel); s.token = null; }
         else if (msg.type === 'open' || msg.type === 'kick') Object.assign(s, makeSeat());
         return sync(room);
       }
       // En cours de partie : n'importe quel joueur peut remplacer un absent par une IA.
       if (ws.seat < 0) return;
       if (msg.type === 'ai' && s.type === 'human' && !connected) {
-        s.type = 'ai';
-        s.aiLevel = AI_LEVELS[msg.aiLevel] ? msg.aiLevel : 'medium';
+        makeAi(room, s, msg.aiLevel);
         broadcast(room, { t: 'toast', msg: `${s.name} est remplacé·e par une IA.` });
         return sync(room);
       }
@@ -417,7 +426,7 @@ function handle(ws, msg) {
       if (s && s.ws === ws) {
         s.ws = null;
         if (room.status === 'lobby' && ws.seat !== room.host) Object.assign(s, makeSeat());
-        else if (room.status === 'playing') { s.type = 'ai'; s.aiLevel = 'medium'; s.token = null; broadcast(room, { t: 'toast', msg: `${s.name} a quitté la partie, une IA prend le relais.` }); }
+        else if (room.status === 'playing') { makeAi(room, s, 'medium'); s.token = null; broadcast(room, { t: 'toast', msg: `${s.name} a quitté la partie, une IA prend le relais.` }); }
       }
       ws.room = null; ws.seat = -1;
       ensureHost(room);
