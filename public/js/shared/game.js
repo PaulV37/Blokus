@@ -19,17 +19,29 @@ export function gameSeatColors(state) {
 }
 
 // shuffle : tire au sort la couleur (ou la paire de couleurs) de chaque joueur.
-export function createGame(numPlayers, { double = false, shuffle = false } = {}) {
+// prefs : couleur choisie par siège (indice dans seatColors, ou -1 = au hasard).
+// Donne à chaque siège sa couleur choisie, puis répartit les autres au hasard (ou dans l'ordre).
+export function assignColors(sets, shuffle, prefs) {
+  const chosen = sets.map(() => -1);
+  const used = new Set();
+  (prefs || []).forEach((k, i) => {
+    if (i < sets.length && Number.isInteger(k) && k >= 0 && k < sets.length && !used.has(k)) { chosen[i] = k; used.add(k); }
+  });
+  const free = sets.map((_, k) => k).filter(k => !used.has(k));
+  if (shuffle) {
+    for (let i = free.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [free[i], free[j]] = [free[j], free[i]];
+    }
+  }
+  return chosen.map(k => sets[k >= 0 ? k : free.shift()]);
+}
+
+export function createGame(numPlayers, { double = false, shuffle = false, prefs = null } = {}) {
   double = numPlayers === 2 && !!double;
   // En duel (1 couleur chacun), chaque joueur reçoit deux jeux de pièces pour éviter les égalités.
   const copies = numPlayers === 2 && !double ? 2 : 1;
-  const seatCols = seatColors(numPlayers, double);
-  if (shuffle) {
-    for (let i = seatCols.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [seatCols[i], seatCols[j]] = [seatCols[j], seatCols[i]];
-    }
-  }
+  const seatCols = assignColors(seatColors(numPlayers, double), shuffle, prefs);
   const colorOwner = [-1, -1, -1, -1];
   seatCols.forEach((cols, s) => cols.forEach(c => { colorOwner[c] = s; }));
   const colorsInPlay = [0, 1, 2, 3].filter(c => colorOwner[c] >= 0);

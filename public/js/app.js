@@ -41,10 +41,10 @@ const S = {
     numPlayers: 2,
     double: false,
     seats: [
-      { type: 'human', name: '', aiLevel: 'medium' },
-      { type: 'ai', name: '', aiLevel: 'medium' },
-      { type: 'ai', name: '', aiLevel: 'medium' },
-      { type: 'ai', name: '', aiLevel: 'medium' },
+      { type: 'human', name: '', aiLevel: 'medium', colorPref: -1 },
+      { type: 'ai', name: '', aiLevel: 'medium', colorPref: -1 },
+      { type: 'ai', name: '', aiLevel: 'medium', colorPref: -1 },
+      { type: 'ai', name: '', aiLevel: 'medium', colorPref: -1 },
     ],
   },
 };
@@ -185,7 +185,23 @@ const NP_HINTS = {
   3: 'Bleu, jaune et rouge s\'affrontent ; le vert n\'est pas joué.',
   4: 'Une couleur par joueur.',
 };
-const RANDOM_HINT = ' 🎲 Les couleurs sont tirées au sort au lancement.';
+const RANDOM_HINT = ' 🎨 Choisis ta couleur, ou laisse 🎲 le hasard décider.';
+const COLOR_EMOJI = ['🔵', '🟡', '🔴', '🟢'];
+const setName = set => set.map(c => COLORS[c].name).join(' + ');
+const setEmoji = set => set.map(c => COLOR_EMOJI[c]).join('');
+
+// Sélecteur de couleur d'un siège (ou simple texte si on ne peut pas le modifier).
+function colorPicker(i, pref, prefs, sets, editable) {
+  if (!editable) {
+    return `<small class="color-fixed">${pref >= 0 ? setEmoji(sets[pref]) + ' ' + setName(sets[pref]) : '🎲 ' + (sets[0].length > 1 ? '2 couleurs au hasard' : 'Couleur au hasard')}</small>`;
+  }
+  const opts = [`<option value="-1"${pref < 0 ? ' selected' : ''}>🎲 Au hasard</option>`]
+    .concat(sets.map((set, k) => {
+      const taken = prefs.some((p, j) => j !== i && p === k);
+      return `<option value="${k}"${pref === k ? ' selected' : ''}${taken ? ' disabled' : ''}>${setEmoji(set)} ${setName(set)}${taken ? ' (pris)' : ''}</option>`;
+    }));
+  return `<select class="color-pick" data-color="${i}" aria-label="Couleur">${opts.join('')}</select>`;
+}
 
 function aiOptions(sel) {
   return Object.entries(AI_LEVELS).map(([k, v]) => `<option value="ai:${k}"${sel === 'ai:' + k ? ' selected' : ''}>🤖 IA ${v}</option>`).join('');
@@ -220,8 +236,10 @@ function renderLobby() {
     const li = document.createElement('li');
     li.className = 'seat';
     li.style.animationDelay = i * 0.05 + 's';
-    const dots = `<div class="dots">${cols[i].map(() => '<span class="dot rand">?</span>').join('')}</div>`;
-    const colorNames = cols[i].length > 1 ? '🎲 2 couleurs tirées au sort' : '🎲 Couleur tirée au sort';
+    const seatsSrc = online ? room.seats : S.local.seats;
+    const prefs = seatsSrc.slice(0, n).map(x => (x.colorPref ?? -1));
+    const pref = prefs[i];
+    const dots = `<div class="dots">${pref >= 0 ? cols[pref].map(c => dotHTML(c)).join('') : cols[i].map(() => '<span class="dot rand">?</span>').join('')}</div>`;
 
     if (!online) {
       const s = S.local.seats[i];
@@ -230,15 +248,16 @@ function renderLobby() {
         <div class="who">${s.type === 'human'
           ? `<input data-name="${i}" maxlength="16" placeholder="Joueur ${i + 1}" value="${esc(s.name)}">`
           : `<b>IA ${AI_LEVELS[s.aiLevel]}</b>`}
-          <small>${colorNames}</small></div>
+          ${colorPicker(i, pref, prefs, cols, true)}</div>
         <select data-seat="${i}"><option value="human"${val === 'human' ? ' selected' : ''}>👤 Humain</option>${aiOptions(val)}</select>`;
     } else {
       const s = room.seats[i];
       const isMe = i === S.mySeat;
-      let label, sub = colorNames, control = '';
+      const canColor = (isMe && s.type === 'human') || (canEdit && s.type === 'ai');
+      let label, sub = '', control = '';
       if (s.type === 'human') {
         label = `${esc(s.name)}${isMe ? ' <span class="badge">toi</span>' : ''}${i === room.host ? ' <span class="badge">hôte</span>' : ''}`;
-        if (!s.connected) sub += ' · déconnecté';
+        if (!s.connected) sub = '<small>déconnecté</small>';
         if (canEdit && !isMe) control = `<select data-seat="${i}"><option value="keep" selected>👤 Ami</option><option value="kick">✕ Retirer</option></select>`;
       } else if (s.type === 'ai') {
         label = `🤖 ${esc(s.name)}`;
@@ -248,7 +267,8 @@ function renderLobby() {
         li.classList.add('waiting');
         if (canEdit) control = `<select data-seat="${i}"><option value="open" selected>👤 Place pour un ami</option>${aiOptions('')}</select>`;
       }
-      li.innerHTML = `${dots}<div class="who"><b>${label}</b><small>${sub}</small></div>${control}`;
+      const picker = s.type === 'open' ? '' : colorPicker(i, pref, prefs, cols, canColor);
+      li.innerHTML = `${dots}<div class="who"><b>${label}</b>${picker}${sub}</div>${control}`;
     }
     list.appendChild(li);
   }
@@ -273,7 +293,7 @@ $('#np-select').addEventListener('click', e => {
   const n = +b.dataset.n;
   sfx.click();
   if (S.mode === 'online') netSend({ t: 'setNumPlayers', n });
-  else { S.local.numPlayers = n; renderLobby(); }
+  else { S.local.numPlayers = n; S.local.seats.forEach(x => { x.colorPref = -1; }); renderLobby(); }
 });
 
 $('#double-select').addEventListener('click', e => {
@@ -281,10 +301,18 @@ $('#double-select').addEventListener('click', e => {
   const double = b.dataset.double === '1';
   sfx.click();
   if (S.mode === 'online') netSend({ t: 'setDouble', double });
-  else { S.local.double = double; renderLobby(); }
+  else { S.local.double = double; S.local.seats.forEach(x => { x.colorPref = -1; }); renderLobby(); }
 });
 
 $('#seat-list').addEventListener('change', e => {
+  const pick = e.target.closest('select[data-color]');
+  if (pick) {
+    const i = +pick.dataset.color, k = +pick.value;
+    sfx.click();
+    if (S.mode === 'online') netSend({ t: 'setColor', seat: i, k });
+    else { S.local.seats[i].colorPref = k; renderLobby(); }
+    return;
+  }
   const sel = e.target.closest('select');
   if (sel) {
     const i = +sel.dataset.seat;
@@ -341,7 +369,7 @@ function startLocal() {
     connected: true,
     name: s.type === 'ai' ? `IA ${AI_LEVELS[s.aiLevel]}` : (s.name || `Joueur ${i + 1}`),
   }));
-  S.game = createGame(n, { double: S.local.double, shuffle: true });
+  S.game = createGame(n, { double: S.local.double, shuffle: true, prefs: S.local.seats.slice(0, n).map(x => x.colorPref) });
   S.clockOffset = 0;
   S.botLast = {};
   enterGame(true);
@@ -432,6 +460,8 @@ function announceColors() {
     if (humans.length === 1) seat = humans[0];
   }
   if (seat < 0 || !cols[seat]) return;
+  const src = S.mode === 'online' ? (S.room && S.room.seats[seat]) : S.local.seats[seat];
+  if (src && src.colorPref >= 0) return; // couleur choisie : pas de surprise à annoncer
   const names = cols[seat].map(c => COLORS[c].name).join(' + ');
   setTimeout(() => toast(`🎲 Tirage au sort : tu joues ${names} !`), 300);
 }
@@ -910,8 +940,8 @@ function tickClock() {
     let txt = '';
     if (i === turnSeat) txt = '⏱ ' + fmtTime(Math.max(0, Date.now() + S.clockOffset - g.turnStart));
     else {
-      const t = seatTimes(i);
-      if (t.turns) txt = '⌀ ' + fmtTime(t.avg) + ' / tour';
+      const t = seatTimes(i); el.title = 'Temps moyen par tour';
+      if (t.turns) txt = '⌀ ' + fmtTime(t.avg);
     }
     if (el.textContent !== txt) el.textContent = txt;
     el.classList.toggle('live', i === turnSeat);
@@ -1352,6 +1382,8 @@ function showEmote(seat, emoji) {
   if (fx === 'boom') { board.shake(3); flashBoard(2); }
   if (fx === 'rattle') { const w = $('#board-wrap'); w.classList.remove('shake'); void w.offsetWidth; w.classList.add('shake'); }
   if (fx === 'party') confetti();
+  if (fx === 'goat' || fx === 'puke') { const w = $('#board-wrap'); w.classList.remove('shake'); void w.offsetWidth; w.classList.add('shake'); }
+  if (fx === 'freeze') flashBoard(0);
   const chip = $('#players').children[seat];
   const cr = chip ? chip.getBoundingClientRect() : { left: innerWidth / 2, width: 0, bottom: 60 };
   const br = $('#board').getBoundingClientRect();
@@ -1372,8 +1404,9 @@ function showEmote(seat, emoji) {
   setTimeout(() => big.remove(), 2300);
 
   // Pluie d'emojis : qui monte (par défaut) ou qui tombe (pop-corn, prout…).
-  const mini = fx === 'snore' ? '💤' : fx === 'fart' ? '💨' : fx === 'boom' ? '💥' : fx === 'angel' ? '✨' : emoji;
-  const fall = fx === 'popcorn';
+  const MINI = { snore: '💤', fart: '💨', boom: '💥', angel: '✨', freeze: '❄️', puke: '🤢', nerd: '📚', rocket: '🔥', melt: '💧' };
+  const mini = MINI[fx] || emoji;
+  const fall = fx === 'popcorn' || fx === 'freeze' || fx === 'melt';
   // En cas de spam, on limite le nombre de mini-emojis à l'écran pour rester fluide.
   const room = Math.max(0, 80 - document.querySelectorAll('.emote-mini').length);
   for (let i = 0; i < Math.min(fx === 'popcorn' ? 20 : 12, room); i++) {

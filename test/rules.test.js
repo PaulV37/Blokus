@@ -130,4 +130,19 @@ for (const level of ['easy', 'hard']) {
   });
 }
 
+test('couleurs choisies respectées, le reste tiré au sort', () => {
+  for (let t = 0; t < 50; t++) {
+    const g = createGame(4, { shuffle: true, prefs: [2, -1, 0, -1] });
+    assert.deepEqual(g.seatCols[0], [2]);
+    assert.deepEqual(g.seatCols[2], [0]);
+    assert.deepEqual([...g.seatCols[1], ...g.seatCols[3]].sort(), [1, 3]);
+    assert.equal(g.colorOwner[2], 0);
+  }
+  // Doublon ignoré : le second siège retombe sur la couleur libre.
+  const d = createGame(2, { shuffle: true, prefs: [1, 1] });
+  assert.deepEqual(d.seatCols, [[2], [0]]);
+  const x = createGame(2, { double: true, prefs: [1, -1] });
+  assert.deepEqual(x.seatCols, [[1, 3], [0, 2]]);
+});
+
 console.log(`\n${passed} tests réussis.`);

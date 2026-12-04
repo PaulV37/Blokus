@@ -5,7 +5,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
-import { createGame, validateMove, applyMove } from './public/js/shared/game.js';
+import { createGame, validateMove, applyMove, seatColors } from './public/js/shared/game.js';
 import { chooseMove, AI_LEVELS } from './public/js/shared/ai.js';
 import { EMOTE_SET } from './public/js/shared/emotes.js';
 import { botSnapshot, botReactions, pickBotEmotes, SLOW_TURN_MS, slowEmote } from './public/js/shared/botchat.js';
@@ -66,7 +66,7 @@ const newToken = () => crypto.randomBytes(12).toString('hex');
 const cleanName = n => String(n || '').replace(/[<>]/g, '').trim().slice(0, 16) || 'Joueur';
 
 function makeSeat() {
-  return { type: 'open', name: '', token: null, aiLevel: 'medium', ws: null };
+  return { type: 'open', name: '', token: null, aiLevel: 'medium', ws: null, colorPref: -1 };
 }
 
 function publicRoom(room) {
@@ -81,6 +81,7 @@ function publicRoom(room) {
       name: s.type === 'ai' ? `IA ${AI_LEVELS[s.aiLevel]}` : s.name,
       humanName: s.name,
       aiLevel: s.aiLevel,
+      colorPref: s.colorPref,
       connected: s.type === 'ai' || !!(s.ws && s.ws.readyState === 1),
       wasHuman: !!s.token,
     })),
@@ -168,6 +169,7 @@ function ensureHost(room) {
 
 function resizeSeats(room, n) {
   room.numPlayers = n;
+  for (const s of room.seats) s.colorPref = -1;
   while (room.seats.length < n) room.seats.push(makeSeat());
   while (room.seats.length > n) {
     const s = room.seats.pop();
@@ -178,7 +180,7 @@ function resizeSeats(room, n) {
 function startGame(room) {
   if (room.seats.some(s => s.type === 'open')) return 'Tous les sièges doivent être occupés (ami ou IA).';
   clearTimeout(room.aiTimer); room.aiTimer = null;
-  room.game = createGame(room.numPlayers, { double: room.double, shuffle: true });
+  room.game = createGame(room.numPlayers, { double: room.double, shuffle: true, prefs: room.seats.map(s => s.colorPref) });
   room.status = 'playing';
   return null;
 }
@@ -277,6 +279,23 @@ function handle(ws, msg) {
     case 'setDouble': {
       if (!isHost || room.status !== 'lobby') return;
       room.double = !!msg.double;
+      for (const s of room.seats) s.colorPref = -1;
+      return sync(room);
+    }
+
+    // Choix de couleur : chacun pour soi, l'hôte pour les IA. -1 = au hasard.
+    case 'setColor': {
+      if (!room || room.status !== 'lobby') return;
+      const s = room.seats[msg.seat];
+      if (!s) return;
+      const mine = msg.seat === ws.seat && s.type === 'human';
+      if (!mine && !(isHost && s.type === 'ai')) return;
+      const nSets = seatColors(room.numPlayers, room.double).length;
+      const k = Number.isInteger(msg.k) && msg.k >= 0 && msg.k < nSets ? msg.k : -1;
+      if (k >= 0 && room.seats.some((o, i) => i !== msg.seat && o.colorPref === k)) {
+        return send(ws, { t: 'toast', msg: 'Cette couleur est déjà prise.' });
+      }
+      s.colorPref = k;
       return sync(room);
     }
 

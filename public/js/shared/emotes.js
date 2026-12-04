@@ -17,6 +17,14 @@ export const EMOTES = [
   { e: '🤯', fx: 'boom', special: true },     // explosion + plateau secoué
   { e: '😈', fx: 'evil', special: true },     // rire diabolique
   { e: '🙏', fx: 'angel', special: true },    // chœur céleste
+  { e: '🥶', fx: 'freeze', special: true },   // grelottement + flocons
+  { e: '🤮', fx: 'puke', special: true },     // beuargh
+  { e: '🦆', fx: 'quack', special: true },    // coin coin
+  { e: '🐐', fx: 'goat', special: true },     // mêêêê
+  { e: '🤓', fx: 'nerd', special: true },     // « en fait… » bip-boup
+  { e: '🫠', fx: 'melt', special: true },     // fond sur place
+  { e: '🚀', fx: 'rocket', special: true },   // décolle vers le haut
+  { e: '👻', fx: 'ghost', special: true },    // hou-hou
 ];
 
 export const EMOTE_SET = new Set(EMOTES.map(x => x.e));

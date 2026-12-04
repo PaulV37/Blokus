@@ -275,6 +275,41 @@ export const emoteSounds = {
     [0, 0.17, 0.34, 0.51].forEach((t, i) => wobble({ freq: 180 - i * 12, type: 'sawtooth', t, dur: 0.14, vol: 0.1, lfo: 9, lfoDepth: 12, filter: 1200 }));
     [110, 131, 156].forEach(f => tone({ freq: f, t: 0.7, dur: 0.8, vol: 0.06, type: 'sawtooth' }));
   },
+  freeze() { // brrr + cristaux de glace
+    noise({ dur: 0.7, vol: 0.18, freq: 5000, q: 0.7, type: 'highpass' });
+    wobble({ freq: 140, type: 'square', dur: 0.6, vol: 0.06, lfo: 32, lfoDepth: 30, filter: 900 });
+    for (let i = 0; i < 6; i++) tone({ freq: 2400 + Math.random() * 1800, t: 0.15 + i * 0.09, dur: 0.25, vol: 0.05 });
+  },
+  puke() { // beuaaargh
+    wobble({ freq: 220, slideTo: 70, type: 'sawtooth', dur: 0.8, vol: 0.14, lfo: 16, lfoDepth: 40, filter: 900 });
+    noise({ t: 0.25, dur: 0.6, vol: 0.18, freq: 600, sweepTo: 200, q: 1, type: 'lowpass' });
+  },
+  quack() { // coin coin
+    for (const t of [0, 0.22]) {
+      wobble({ freq: 620, slideTo: 420, type: 'sawtooth', t, dur: 0.16, vol: 0.1, lfo: 40, lfoDepth: 30, filter: 1500 });
+      noise({ t, dur: 0.1, vol: 0.08, freq: 1100, q: 3 });
+    }
+  },
+  goat() { // mêêêêê
+    wobble({ freq: 460, slideTo: 380, type: 'sawtooth', dur: 0.9, vol: 0.11, lfo: 9, lfoDepth: 45, filter: 2200 });
+    wobble({ freq: 920, slideTo: 760, type: 'square', dur: 0.9, vol: 0.03, lfo: 9, lfoDepth: 80, filter: 3000 });
+  },
+  nerd() { // bip-boup d'ordinateur
+    for (let i = 0; i < 7; i++) tone({ freq: [880, 1175, 660, 1319, 990, 1568, 784][i], type: 'square', t: i * 0.07, dur: 0.06, vol: 0.05 });
+  },
+  melt() { // ça fond…
+    wobble({ freq: 900, slideTo: 110, type: 'triangle', dur: 1.3, vol: 0.1, lfo: 5, lfoDepth: 25 });
+    for (let i = 0; i < 4; i++) tone({ freq: 1300 - i * 150, slideTo: 500, t: 0.5 + i * 0.18, dur: 0.1, vol: 0.05 });
+  },
+  rocket() { // compte à rebours + décollage
+    [0, 0.12, 0.24].forEach(t => tone({ freq: 880, t, dur: 0.06, vol: 0.06, type: 'square' }));
+    noise({ t: 0.36, dur: 1.1, vol: 0.32, freq: 150, sweepTo: 4000, q: 0.6 });
+    tone({ freq: 110, slideTo: 900, t: 0.36, dur: 1.1, vol: 0.12, type: 'sawtooth' });
+  },
+  ghost() { // houuuuu
+    wobble({ freq: 330, slideTo: 520, type: 'sine', dur: 1.4, vol: 0.12, lfo: 4, lfoDepth: 60 });
+    wobble({ freq: 495, slideTo: 780, type: 'sine', t: 0.1, dur: 1.3, vol: 0.05, lfo: 4.5, lfoDepth: 80 });
+  },
   angel() { // aaaah céleste
     [523, 659, 784, 1047].forEach((f, i) => wobble({ freq: f, type: 'sine', t: i * 0.05, dur: 1.2, vol: 0.06, lfo: 5, lfoDepth: 4 }));
     for (let i = 0; i < 6; i++) tone({ freq: 2093 + i * 200, t: 0.3 + i * 0.1, dur: 0.3, vol: 0.03 });

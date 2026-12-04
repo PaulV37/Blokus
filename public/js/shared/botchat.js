@@ -18,20 +18,20 @@ export function botReactions(g, snap, mover) {
     if (g.out[c]) {
       if (g.remaining[c].length === 0) res.push({ seat, e: pick(['🎉', '😈', '🔥']), p: 0.9 });
       else {
-        res.push({ seat, e: pick(['😡', '💀', '😱', '😴']), p: 0.7 });
-        if (seat !== moverSeat) res.push({ seat: moverSeat, e: pick(['😈', '😂', '🤡']), p: 0.5 });
+        res.push({ seat, e: pick(['😡', '💀', '😱', '😴', '🥶', '🫠', '👻']), p: 0.7 });
+        if (seat !== moverSeat) res.push({ seat: moverSeat, e: pick(['😈', '😂', '🤡', '🤓', '🐐']), p: 0.5 });
       }
       continue;
     }
     if (seat === moverSeat) continue;
     const lost = anchors - getAnchors(g, c).length;
     if (lost >= 3) {
-      res.push({ seat, e: pick(['😡', '😱', '💩', '🤯']), p: 0.45 });
-      res.push({ seat: moverSeat, e: pick(['😈', '🔥', '😂']), p: 0.35 });
+      res.push({ seat, e: pick(['😡', '😱', '💩', '🤯', '🤮']), p: 0.45 });
+      res.push({ seat: moverSeat, e: pick(['😈', '🔥', '😂', '🚀']), p: 0.35 });
     }
   }
   // De temps en temps, un petit mot sans raison.
-  res.push({ seat: moverSeat, e: pick(['👍', '🍿', '😂', '🔥', '🙏']), p: 0.05 });
+  res.push({ seat: moverSeat, e: pick(['👍', '🍿', '😂', '🔥', '🙏', '🦆', '🐐', '🤓']), p: 0.05 });
   if (g.finished && g.scores) {
     for (const r of g.scores.ranking) {
       res.push({ seat: r.seat, e: r.rank === 1 ? pick(['🎉', '😈', '🔥']) : pick(['👏', '💀', '😡']), p: 0.8 });
