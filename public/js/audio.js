@@ -3,6 +3,9 @@ let ctx = null;
 let master = null;
 let noiseBuf = null;
 let muted = localStorage.getItem('blokus.muted') === '1';
+// Volume de 0 à 1 (courbe au carré : plus naturel à l'oreille).
+let volume = (() => { const v = parseFloat(localStorage.getItem('blokus.volume')); return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.9; })();
+const gainValue = () => (muted ? 0 : volume * volume);
 
 // Gamme pentatonique : chaque couleur a sa note de base.
 const COLOR_NOTES = [523.25, 659.25, 392.0, 587.33];
@@ -13,7 +16,7 @@ function ensure() {
     if (!AC) return null;
     ctx = new AC();
     master = ctx.createGain();
-    master.gain.value = muted ? 0 : 0.8;
+    master.gain.value = gainValue();
     const comp = ctx.createDynamicsCompressor();
     master.connect(comp).connect(ctx.destination);
     noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 0.5, ctx.sampleRate);
@@ -31,7 +34,14 @@ export function isMuted() { return muted; }
 export function setMuted(m) {
   muted = m;
   localStorage.setItem('blokus.muted', m ? '1' : '0');
-  if (master) master.gain.setTargetAtTime(m ? 0 : 0.8, ctx.currentTime, 0.02);
+  if (master) master.gain.setTargetAtTime(gainValue(), ctx.currentTime, 0.02);
+}
+
+export function getVolume() { return volume; }
+export function setVolume(v) {
+  volume = Math.min(1, Math.max(0, v));
+  localStorage.setItem('blokus.volume', String(volume));
+  if (master) master.gain.setTargetAtTime(gainValue(), ctx.currentTime, 0.02);
 }
 
 function tone({ freq, type = 'sine', t = 0, dur = 0.15, vol = 0.3, slideTo = null, attack = 0.005 }) {
@@ -199,6 +209,31 @@ function wobble({ freq, type = 'square', t = 0, dur = 0.3, vol = 0.1, slideTo = 
 
 // Sons des réactions spéciales.
 export const emoteSounds = {
+  thumb() { // « ding-ding » satisfait
+    tone({ freq: 880, dur: 0.12, vol: 0.12, type: 'triangle' });
+    tone({ freq: 1319, t: 0.1, dur: 0.25, vol: 0.12, type: 'triangle' });
+  },
+  laugh() { // ha-ha-ha-ha qui descend
+    for (let i = 0; i < 5; i++) {
+      wobble({ freq: 520 - i * 35, type: 'sawtooth', t: i * 0.12, dur: 0.09, vol: 0.08, lfo: 14, lfoDepth: 20, filter: 1600 });
+      noise({ t: i * 0.12, dur: 0.05, vol: 0.06, freq: 1800, q: 1 });
+    }
+  },
+  scream() { // aaaaah qui monte
+    wobble({ freq: 500, slideTo: 1100, type: 'sawtooth', dur: 0.6, vol: 0.08, lfo: 11, lfoDepth: 40, filter: 2600 });
+    noise({ dur: 0.6, vol: 0.06, freq: 2500, q: 0.8 });
+  },
+  angry() { // grognement
+    wobble({ freq: 85, slideTo: 70, type: 'sawtooth', dur: 0.5, vol: 0.2, lfo: 28, lfoDepth: 15, filter: 700 });
+    noise({ dur: 0.45, vol: 0.12, freq: 400, q: 1.5, type: 'lowpass' });
+  },
+  fire() { // fwoosh + crépitements
+    noise({ dur: 0.6, vol: 0.3, freq: 300, sweepTo: 2500, q: 0.7 });
+    for (let i = 0; i < 8; i++) noise({ t: 0.2 + Math.random() * 0.5, dur: 0.02, vol: 0.25, freq: 3000 + Math.random() * 3000, q: 6 });
+  },
+  clap() { // applaudissements
+    for (let i = 0; i < 16; i++) noise({ t: i * 0.06 + Math.random() * 0.03, dur: 0.04, vol: 0.3 + Math.random() * 0.15, freq: 1200 + Math.random() * 1200, q: 1.2 });
+  },
   honk() { // klaxon de clown
     for (const t of [0, 0.22]) {
       wobble({ freq: 440, type: 'square', t, dur: 0.18, vol: 0.09, lfo: 30, lfoDepth: 25, filter: 1800 });

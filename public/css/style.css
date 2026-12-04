@@ -492,3 +492,29 @@ kbd { background: rgba(255, 255, 255, 0.14); border-radius: 5px; padding: 1px 6p
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }
+
+/* Couleur tirée au sort (salon) */
+.dot.rand { display: grid; place-items: center; background: linear-gradient(135deg, #8a7dff, #4b3fb8 50%, #2d2470); color: #fff; font-size: 0.75rem; font-weight: 800; }
+
+/* Chrono des joueurs */
+.pchip .tm { font-size: 0.7rem; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pchip .tm:empty { display: none; }
+.pchip .tm.live { color: #fff; font-weight: 700; }
+.results .times { display: block; color: var(--muted); opacity: 0.85; }
+
+/* Réglage du son */
+#sound-pop {
+  position: fixed; z-index: 120; width: 210px; padding: 12px 14px; border-radius: 14px;
+  background: rgba(24, 22, 48, 0.96); border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.5); backdrop-filter: blur(10px);
+  display: flex; flex-direction: column; gap: 10px; animation: pop-in 0.18s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+#sound-pop label { display: flex; justify-content: space-between; font-size: 0.85rem; font-weight: 600; }
+#sound-pop .val { color: var(--muted); font-variant-numeric: tabular-nums; }
+#sound-pop input[type=range] { width: 100%; accent-color: #8a7dff; height: 28px; }
+#sound-pop .mute {
+  border: 1px solid rgba(255, 255, 255, 0.15); background: rgba(255, 255, 255, 0.08); color: inherit;
+  border-radius: 10px; padding: 8px; font: inherit; font-size: 0.85rem; cursor: pointer;
+}
+#sound-pop .mute.on { background: rgba(255, 61, 90, 0.25); border-color: rgba(255, 61, 90, 0.5); }
+@keyframes pop-in { from { transform: scale(0.85) translateY(-6px); opacity: 0; } }

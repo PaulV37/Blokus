@@ -8,6 +8,7 @@ import { WebSocketServer } from 'ws';
 import { createGame, validateMove, applyMove } from './public/js/shared/game.js';
 import { chooseMove, AI_LEVELS } from './public/js/shared/ai.js';
 import { EMOTE_SET } from './public/js/shared/emotes.js';
+import { botSnapshot, botReactions, pickBotEmotes, SLOW_TURN_MS, slowEmote } from './public/js/shared/botchat.js';
 
 const PORT = process.env.PORT || 3000;
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
@@ -84,6 +85,7 @@ function publicRoom(room) {
       wasHuman: !!s.token,
     })),
     game: room.game,
+    now: Date.now(), // pour caler le chrono des navigateurs sur l'horloge du serveur
   };
 }
 
@@ -99,6 +101,34 @@ function sync(room) {
   room.lastActivity = Date.now();
   broadcast(room, { t: 'room', room: publicRoom(room) });
   scheduleAi(room);
+  scheduleSlow(room);
+}
+
+const isAiSeat = room => seat => !!room.seats[seat] && room.seats[seat].type === 'ai';
+
+// Les IA réagissent (smileys) aux coups marquants.
+function botChat(room, snap, mover) {
+  const g = room.game;
+  room.botLast ||= {};
+  for (const r of pickBotEmotes(botReactions(g, snap, mover), isAiSeat(room), room.botLast)) {
+    setTimeout(() => { if (room.game === g) broadcast(room, { t: 'emote', seat: r.seat, e: r.e }); }, r.delay);
+  }
+}
+
+// Une IA s'impatiente si un humain met trop longtemps à jouer.
+function scheduleSlow(room) {
+  const g = room.game;
+  const key = g && !g.finished && room.status === 'playing' ? g.id + ':' + g.history.length : null;
+  if (room.slowKey === key) return;
+  room.slowKey = key;
+  clearTimeout(room.slowTimer);
+  if (!key) return;
+  const turnSeat = room.seats[g.colorOwner[g.turn]];
+  const ais = room.seats.map((s, i) => (s.type === 'ai' ? i : -1)).filter(i => i >= 0);
+  if (!turnSeat || turnSeat.type !== 'human' || !ais.length) return;
+  room.slowTimer = setTimeout(() => {
+    if (room.slowKey === key) broadcast(room, { t: 'emote', seat: ais[Math.floor(Math.random() * ais.length)], e: slowEmote() });
+  }, SLOW_TURN_MS);
 }
 
 function scheduleAi(room) {
@@ -118,9 +148,12 @@ function scheduleAi(room) {
     room.aiTimer = setTimeout(() => {
       room.aiTimer = null;
       if (room.game !== g || g.finished || g.history.length !== hist || room.status !== 'playing') return;
+      const snap = botSnapshot(g);
+      const mover = g.turn;
       applyMove(g, move);
       if (g.finished) room.status = 'finished';
       sync(room);
+      botChat(room, snap, mover);
     }, 550);
   }, 400 + Math.random() * 500);
 }
@@ -145,7 +178,7 @@ function resizeSeats(room, n) {
 function startGame(room) {
   if (room.seats.some(s => s.type === 'open')) return 'Tous les sièges doivent être occupés (ami ou IA).';
   clearTimeout(room.aiTimer); room.aiTimer = null;
-  room.game = createGame(room.numPlayers, { double: room.double });
+  room.game = createGame(room.numPlayers, { double: room.double, shuffle: true });
   room.status = 'playing';
   return null;
 }
@@ -298,9 +331,13 @@ function handle(ws, msg) {
       if (g.colorOwner[g.turn] !== ws.seat) return send(ws, { t: 'error', msg: "Ce n'est pas ton tour." });
       const err = validateMove(g, msg.move);
       if (err) return send(ws, { t: 'error', msg: err });
+      const snap = botSnapshot(g);
+      const mover = g.turn;
       applyMove(g, msg.move);
       if (g.finished) room.status = 'finished';
-      return sync(room);
+      sync(room);
+      botChat(room, snap, mover);
+      return;
     }
 
     // Position de la pièce que le joueur actif est en train de placer, relayée aux autres.
@@ -385,6 +422,7 @@ setInterval(() => {
   for (const [code, r] of rooms) {
     if (r.sockets.size === 0 && now - r.lastActivity > 30 * 60 * 1000) {
       clearTimeout(r.aiTimer);
+      clearTimeout(r.slowTimer);
       rooms.delete(code);
     }
   }

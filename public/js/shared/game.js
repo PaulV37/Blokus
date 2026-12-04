@@ -13,22 +13,32 @@ export function seatColors(numPlayers, double = false) {
 }
 
 // Couleurs de chaque siège pour une partie donnée.
+// Les couleurs peuvent avoir été tirées au sort au lancement (state.seatCols).
 export function gameSeatColors(state) {
-  return seatColors(state.numPlayers, state.double);
+  return state.seatCols || seatColors(state.numPlayers, state.double);
 }
 
-export function createGame(numPlayers, { double = false } = {}) {
+// shuffle : tire au sort la couleur (ou la paire de couleurs) de chaque joueur.
+export function createGame(numPlayers, { double = false, shuffle = false } = {}) {
   double = numPlayers === 2 && !!double;
   // En duel (1 couleur chacun), chaque joueur reçoit deux jeux de pièces pour éviter les égalités.
   const copies = numPlayers === 2 && !double ? 2 : 1;
+  const seatCols = seatColors(numPlayers, double);
+  if (shuffle) {
+    for (let i = seatCols.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [seatCols[i], seatCols[j]] = [seatCols[j], seatCols[i]];
+    }
+  }
   const colorOwner = [-1, -1, -1, -1];
-  seatColors(numPlayers, double).forEach((cols, s) => cols.forEach(c => { colorOwner[c] = s; }));
+  seatCols.forEach((cols, s) => cols.forEach(c => { colorOwner[c] = s; }));
   const colorsInPlay = [0, 1, 2, 3].filter(c => colorOwner[c] >= 0);
   return {
     id: Math.random().toString(36).slice(2, 10),
     numPlayers,
     double,
     copies,
+    seatCols,
     board: new Array(N * N).fill(-1),
     colorOwner,
     colorsInPlay,
@@ -40,6 +50,11 @@ export function createGame(numPlayers, { double = false } = {}) {
     history: [],
     finished: false,
     scores: null,
+    // Chrono (statistique seulement) : début du tour en cours et temps cumulé par couleur.
+    turnStart: Date.now(),
+    time: [0, 0, 0, 0],
+    turnsPlayed: [0, 0, 0, 0],
+    maxTurn: [0, 0, 0, 0],
   };
 }
 
@@ -155,6 +170,12 @@ export function applyMove(state, move) {
   state.placed[color]++;
   state.lastPiece[color] = move.pieceId;
   state.history.push({ c: color, p: move.pieceId, cells });
+  if (state.time && state.turnStart) {
+    const spent = Math.max(0, Date.now() - state.turnStart);
+    state.time[color] += spent;
+    state.turnsPlayed[color]++;
+    state.maxTurn[color] = Math.max(state.maxTurn[color], spent);
+  }
   advanceTurn(state);
   return state;
 }
@@ -172,6 +193,7 @@ export function advanceTurn(state) {
       continue;
     }
     state.turn = c;
+    state.turnStart = Date.now();
     return;
   }
   state.finished = true;

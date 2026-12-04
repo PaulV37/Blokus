@@ -6,6 +6,7 @@ import { chooseMove, AI_LEVELS } from './shared/ai.js';
 import * as sfx from './audio.js';
 import { BoardView, drawTile } from './board.js';
 import { EMOTES } from './shared/emotes.js';
+import { botSnapshot, botReactions, pickBotEmotes, SLOW_TURN_MS, slowEmote } from './shared/botchat.js';
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -31,6 +32,10 @@ const S = {
   resultsShown: false,
   aiTimer: null,
   animUntil: 0,
+  clockOffset: 0,        // horloge du serveur - horloge locale (chrono)
+  botLast: {},           // dernière réaction de chaque IA (partie locale)
+  slowTimer: null,
+  slowKey: null,
   pointerType: matchMedia('(pointer: coarse)').matches ? 'touch' : 'mouse',
   local: {
     numPlayers: 2,
@@ -180,6 +185,7 @@ const NP_HINTS = {
   3: 'Bleu, jaune et rouge s\'affrontent ; le vert n\'est pas joué.',
   4: 'Une couleur par joueur.',
 };
+const RANDOM_HINT = ' 🎲 Les couleurs sont tirées au sort au lancement.';
 
 function aiOptions(sel) {
   return Object.entries(AI_LEVELS).map(([k, v]) => `<option value="ai:${k}"${sel === 'ai:' + k ? ' selected' : ''}>🤖 IA ${v}</option>`).join('');
@@ -205,7 +211,7 @@ function renderLobby() {
     b.classList.toggle('on', (b.dataset.double === '1') === double);
     b.disabled = !canEdit;
   });
-  $('#np-hint').textContent = NP_HINTS[double ? '2x' : n];
+  $('#np-hint').textContent = NP_HINTS[double ? '2x' : n] + RANDOM_HINT;
 
   const cols = seatColors(n, double);
   const list = $('#seat-list');
@@ -214,8 +220,8 @@ function renderLobby() {
     const li = document.createElement('li');
     li.className = 'seat';
     li.style.animationDelay = i * 0.05 + 's';
-    const dots = `<div class="dots">${cols[i].map(c => dotHTML(c)).join('')}</div>`;
-    const colorNames = cols[i].map(c => COLORS[c].name).join(' + ');
+    const dots = `<div class="dots">${cols[i].map(() => '<span class="dot rand">?</span>').join('')}</div>`;
+    const colorNames = cols[i].length > 1 ? '🎲 2 couleurs tirées au sort' : '🎲 Couleur tirée au sort';
 
     if (!online) {
       const s = S.local.seats[i];
@@ -335,8 +341,37 @@ function startLocal() {
     connected: true,
     name: s.type === 'ai' ? `IA ${AI_LEVELS[s.aiLevel]}` : (s.name || `Joueur ${i + 1}`),
   }));
-  S.game = createGame(n, { double: S.local.double });
+  S.game = createGame(n, { double: S.local.double, shuffle: true });
+  S.clockOffset = 0;
+  S.botLast = {};
   enterGame(true);
+}
+
+// Applique un coup en partie locale ; les IA peuvent réagir avec un smiley.
+function localApply(g, move) {
+  const snap = botSnapshot(g);
+  const mover = g.turn;
+  applyMove(g, move);
+  onGameUpdate();
+  const later = Math.max(0, S.animUntil - performance.now());
+  for (const r of pickBotEmotes(botReactions(g, snap, mover), seat => S.seats[seat] && S.seats[seat].type === 'ai', S.botLast)) {
+    setTimeout(() => { if (S.game === g && S.screen === 'game') showEmote(r.seat, r.e); }, later + r.delay);
+  }
+}
+
+// Une IA s'impatiente si un humain réfléchit trop longtemps.
+function scheduleSlow() {
+  const g = S.game;
+  const key = S.mode === 'local' && g && !g.finished ? g.id + ':' + g.history.length : null;
+  if (key === S.slowKey) return;
+  S.slowKey = key;
+  clearTimeout(S.slowTimer);
+  if (!key) return;
+  const ais = S.seats.map((x, i) => (x.type === 'ai' ? i : -1)).filter(i => i >= 0);
+  if (!ais.length || S.seats[g.colorOwner[g.turn]].type !== 'human') return;
+  S.slowTimer = setTimeout(() => {
+    if (S.slowKey === key && S.screen === 'game') showEmote(ais[Math.floor(Math.random() * ais.length)], slowEmote());
+  }, SLOW_TURN_MS);
 }
 
 function scheduleLocalAi() {
@@ -355,8 +390,7 @@ function scheduleLocalAi() {
     const hist = g.history.length;
     S.aiTimer = setTimeout(() => {
       if (S.mode !== 'local' || S.game !== g || g.finished || g.history.length !== hist) return;
-      applyMove(g, move);
-      onGameUpdate();
+      localApply(g, move);
     }, 550);
   }, wait);
 }
@@ -381,11 +415,25 @@ function enterGame(fresh) {
   trayState.color = null;
   $('#emotes').hidden = S.mode !== 'online' || S.mySeat < 0;
   show('game');
+  if (fresh) announceColors();
   if (S.pointerType !== 'mouse' && !sessionStorage.getItem('blokus.hintOpp')) {
     sessionStorage.setItem('blokus.hintOpp', '1');
     setTimeout(() => toast('Astuce : touche un joueur en haut pour voir ses pièces 👀'), 1800);
   }
   onGameUpdate();
+}
+
+// Dit à chacun quelle(s) couleur(s) le tirage au sort lui a donné.
+function announceColors() {
+  const cols = gameSeatColors(S.game);
+  let seat = S.mode === 'online' ? S.mySeat : -1;
+  if (S.mode === 'local') {
+    const humans = S.seats.map((x, i) => (x.type === 'human' ? i : -1)).filter(i => i >= 0);
+    if (humans.length === 1) seat = humans[0];
+  }
+  if (seat < 0 || !cols[seat]) return;
+  const names = cols[seat].map(c => COLORS[c].name).join(' + ');
+  setTimeout(() => toast(`🎲 Tirage au sort : tu joues ${names} !`), 300);
 }
 
 function ownerSeat(color) { return S.game.colorOwner[color]; }
@@ -446,7 +494,7 @@ function renderPlayers() {
     if (i === turnSeat) chip.style.setProperty('--turn-color', COLORS[g.turn].hex);
     const badge = s.type === 'ai' ? '🤖 ' : (S.mode === 'online' && !s.connected ? '⚠️ ' : '');
     const html = `<div class="dots">${cs.map(c => dotHTML(c, cs.length > 1)).join('')}</div>
-      <div class="meta"><span class="nm">${badge}${esc(s.name)}</span><span class="sc">${sc > 0 ? '+' : ''}${sc} pts${out ? ' · 🚫 bloqué' : allPlaced ? ' · ✨' : ''}</span></div>`;
+      <div class="meta"><span class="nm">${badge}${esc(s.name)}</span><span class="sc">${sc > 0 ? '+' : ''}${sc} pts${out ? ' · 🚫 bloqué' : allPlaced ? ' · ✨' : ''}</span><span class="tm"></span></div>`;
     const inner = chip.querySelector('.inner');
     if (!inner) { chip.innerHTML = `<div class="inner" style="display:contents">${html}</div>`; }
     else if (inner.innerHTML !== html) inner.innerHTML = html;
@@ -664,6 +712,7 @@ $('#players').addEventListener('click', e => {
 function refreshUI() {
   board.setOut(S.game.finished ? [] : blockedColors(S.game));
   renderPlayers();
+  tickClock();
   renderTray();
   renderOpponents();
   renderStatus();
@@ -831,8 +880,44 @@ function onGameUpdate() {
     S.resultsShown = true;
     setTimeout(showResults, delay + 700);
   }
-  if (S.mode === 'local') scheduleLocalAi();
+  if (S.mode === 'local') { scheduleLocalAi(); scheduleSlow(); }
 }
+
+// ----------------------------------------------------------------------
+// Chrono (statistique seulement, n'influence pas le score)
+// ----------------------------------------------------------------------
+function fmtTime(ms) {
+  const sec = Math.round(ms / 1000);
+  return sec < 60 ? `${sec} s` : `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+}
+
+function seatTimes(seat) {
+  const g = S.game;
+  const cols = gameSeatColors(g)[seat];
+  const total = cols.reduce((a, c) => a + g.time[c], 0);
+  const turns = cols.reduce((a, c) => a + g.turnsPlayed[c], 0);
+  return { total, turns, avg: turns ? total / turns : 0, max: Math.max(...cols.map(c => g.maxTurn[c])) };
+}
+
+function tickClock() {
+  const g = S.game;
+  if (!g || !g.time || S.screen !== 'game') return;
+  const chips = $('#players').children;
+  const turnSeat = g.finished ? -1 : g.colorOwner[g.turn];
+  for (let i = 0; i < chips.length; i++) {
+    const el = chips[i].querySelector('.tm');
+    if (!el) continue;
+    let txt = '';
+    if (i === turnSeat) txt = '⏱ ' + fmtTime(Math.max(0, Date.now() + S.clockOffset - g.turnStart));
+    else {
+      const t = seatTimes(i);
+      if (t.turns) txt = '⌀ ' + fmtTime(t.avg) + ' / tour';
+    }
+    if (el.textContent !== txt) el.textContent = txt;
+    el.classList.toggle('live', i === turnSeat);
+  }
+}
+setInterval(tickClock, 500);
 
 function showResults() {
   const g = S.game;
@@ -854,7 +939,7 @@ function showResults() {
     }).join(' &nbsp; ');
     return `<li class="${r.rank === 1 ? 'first' : ''}" style="animation-delay:${0.15 + i * 0.12}s">
       <span class="medal">${MEDALS[r.rank - 1]}</span>
-      <span class="who"><b>${esc(s.name)}</b><small>${detail}</small></span>
+      <span class="who"><b>${esc(s.name)}</b><small>${detail}</small>${timeLine(r.seat)}</span>
       <span class="pts">${r.score > 0 ? '+' : ''}${r.score}</span></li>`;
   }).join('');
 
@@ -875,9 +960,17 @@ function showResults() {
   if (iWin || S.mode === 'local') { sfx.victory(true); confetti(); } else sfx.victory(false);
 }
 
+function timeLine(seat) {
+  if (!S.game.time) return '';
+  const t = seatTimes(seat);
+  if (!t.turns) return '';
+  return `<small class="times">⏱ ${fmtTime(t.avg)} par tour · max ${fmtTime(t.max)} · total ${fmtTime(t.total)}</small>`;
+}
+
 function quitGame() {
   closeModal();
   clearTimeout(S.aiTimer);
+  clearTimeout(S.slowTimer); S.slowKey = null;
   if (S.mode === 'online') leaveOnline();
   else { S.game = null; show('home'); }
 }
@@ -1047,8 +1140,7 @@ function placeSelected() {
     netSend({ t: 'move', move });
     onGameUpdate();
   } else {
-    applyMove(g, move);
-    onGameUpdate();
+    localApply(g, move);
   }
 }
 
@@ -1161,14 +1253,54 @@ document.addEventListener('keydown', e => {
 // ----------------------------------------------------------------------
 // Barre du haut, menu, son, émoticônes
 // ----------------------------------------------------------------------
-function updateSoundBtn() { $('#btn-sound').textContent = sfx.isMuted() ? '🔇' : '🔊'; }
+// Bouton son : ouvre un petit panneau avec le volume et le bouton couper.
+function soundIcon() {
+  const v = sfx.getVolume();
+  return sfx.isMuted() || v === 0 ? '🔇' : v < 0.4 ? '🔈' : v < 0.75 ? '🔉' : '🔊';
+}
+function updateSoundBtn() {
+  $('#btn-sound').textContent = soundIcon();
+  const pop = $('#sound-pop');
+  if (pop) {
+    pop.querySelector('.mute').textContent = sfx.isMuted() ? '🔇 Son coupé' : soundIcon() + ' Couper';
+    pop.querySelector('.mute').classList.toggle('on', sfx.isMuted());
+    pop.querySelector('.val').textContent = Math.round(sfx.getVolume() * 100) + ' %';
+  }
+}
 updateSoundBtn();
-$('#btn-sound').addEventListener('click', () => {
+$('#btn-sound').addEventListener('click', e => {
+  e.stopPropagation();
   sfx.unlock();
-  sfx.setMuted(!sfx.isMuted());
+  let pop = $('#sound-pop');
+  if (pop) { pop.remove(); return; }
+  pop = document.createElement('div');
+  pop.id = 'sound-pop';
+  pop.innerHTML = `<label>Volume <span class="val"></span></label>
+    <input type="range" min="0" max="100" step="1" value="${Math.round(sfx.getVolume() * 100)}" aria-label="Volume">
+    <button class="mute"></button>`;
+  const r = $('#btn-sound').getBoundingClientRect();
+  pop.style.top = (r.bottom + 8) + 'px';
+  pop.style.right = Math.max(8, innerWidth - r.right) + 'px';
+  document.body.appendChild(pop);
+  const range = pop.querySelector('input');
+  let lastBip = 0;
+  range.addEventListener('input', () => {
+    sfx.setVolume(range.value / 100);
+    if (sfx.isMuted() && range.value > 0) sfx.setMuted(false);
+    updateSoundBtn();
+    // Petit bip pour entendre le niveau choisi (pas trop souvent).
+    if (performance.now() - lastBip > 120) { lastBip = performance.now(); sfx.click(); }
+  });
+  range.addEventListener('change', () => sfx.place(3, 0));
+  pop.querySelector('.mute').addEventListener('click', () => {
+    sfx.setMuted(!sfx.isMuted());
+    updateSoundBtn();
+    sfx.click();
+  });
+  pop.addEventListener('pointerdown', ev => ev.stopPropagation());
   updateSoundBtn();
-  sfx.click();
 });
+document.addEventListener('pointerdown', () => { const p = $('#sound-pop'); if (p) p.remove(); });
 
 $('#btn-menu').addEventListener('click', () => {
   sfx.click();
@@ -1201,7 +1333,7 @@ $('#btn-menu').addEventListener('click', () => {
   };
 });
 
-$('#emotes').innerHTML = EMOTES.map(x => `<button data-e="${x.e}"${x.fx ? ' class="special"' : ''}>${x.e}</button>`).join('');
+$('#emotes').innerHTML = EMOTES.map(x => `<button data-e="${x.e}"${x.special ? ' class="special"' : ''}>${x.e}</button>`).join('');
 $('#emotes').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
   sfx.unlock();
@@ -1389,6 +1521,7 @@ function onNet(msg) {
 
 function onRoom(room) {
   S.room = room;
+  if (room.now) S.clockOffset = room.now - Date.now();
   S.mode = 'online';
   S.seats = room.seats;
   if (room.status === 'lobby') {
