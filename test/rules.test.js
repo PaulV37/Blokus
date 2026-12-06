@@ -145,4 +145,29 @@ test('couleurs choisies respectées, le reste tiré au sort', () => {
   assert.deepEqual(x.seatCols, [[1, 3], [0, 2]]);
 });
 
+test('pièces originales : formes en pointillés et pouvoirs', () => {
+  // Diagonale (25) : carrés reliés par les coins seulement.
+  const g = createGame(2, { size: 8, decks: { 0: [25, 41, 43, 45], 2: [1, 2] } });
+  assert.equal(validateMove(g, { pieceId: 25, cells: [[0, 0], [1, 1], [2, 2]] }), null);
+  applyMove(g, { pieceId: 25, cells: [[0, 0], [1, 1], [2, 2]] });
+  applyMove(g, { pieceId: 1, cells: [[7, 7]] });
+  // Fantôme (41) : n'importe où, sans toucher un coin.
+  assert.equal(canPlace(g, 0, [[6, 0]], 41), true);
+  assert.equal(canPlace(g, 0, [[6, 0]], 1), false);
+  // Caméléon (45) : peut toucher ses propres pièces par un côté.
+  assert.equal(canPlace(g, 0, [[1, 0], [2, 0], [3, 0], [2, 1]]), false);
+  assert.equal(canPlace(g, 0, [[3, 2], [3, 3], [4, 3], [5, 3]], 45), true);
+});
+
+test("radeau : se pose sur l'eau, les autres non ; l'IA ne casse pas la rivière", () => {
+  const g = createGame(2, { size: 8, decks: { 0: [43, 1], 2: [1] }, rocks: [[0, 1, -4], [1, 1, -4], [2, 1, -4]] });
+  assert.equal(canPlace(g, 0, [[0, 0], [1, 0], [2, 0]], 43), true);
+  assert.equal(canPlace(g, 0, [[0, 0], [0, 1], [0, 2]], 43), true);
+  assert.equal(canPlace(g, 0, [[0, 0], [0, 1], [0, 2]], 3), false);
+  assert.equal(canPlace(g, 0, [[0, 1]], 1), false);
+  const m = chooseMove(g, 0, 'hard');
+  assert.ok(m);
+  assert.deepEqual([g.board[8], g.board[9], g.board[10]], [-4, -4, -4]);
+});
+
 console.log(`\n${passed} tests réussis.`);

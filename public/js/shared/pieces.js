@@ -76,7 +76,54 @@ function allOrientations(cells) {
   return out;
 }
 
-export const PIECES = RAW.map(([id, name, cells]) => {
+// Pièces originales du mode aventure (jamais utilisées en partie classique).
+// power : 'ghost' (posable n'importe où, sans toucher un coin), 'raft' (peut aller sur l'eau),
+//         'free' (peut toucher tes pièces par un côté), 'bomb' (explose en arrivant),
+//         'magnet' (aspire les carrés adverses collés), 'ice' (tu rejoues), 'rainbow' (points ×2).
+// Certaines sont « en pointillés » : leurs carrés ne se touchent que par un coin.
+const EXTRA = [
+  [22, 'Château',        [[0,0],[1,0],[2,0],[0,1],[2,1],[0,2],[1,2],[2,2]]],
+  [23, 'Croix géante',   [[2,0],[2,1],[0,2],[1,2],[2,2],[3,2],[4,2],[2,3],[2,4]]],
+  [24, 'Escalier',       [[0,0],[1,0],[1,1],[2,1],[2,2],[3,2]]],
+  [25, 'Diagonale',      [[0,0],[1,1],[2,2]]],
+  [26, 'Damier',         [[0,0],[2,0],[1,1],[0,2],[2,2]]],
+  [27, 'Grand H',        [[0,0],[0,1],[0,2],[1,1],[2,0],[2,1],[2,2]]],
+  [28, 'Arche',          [[0,0],[1,0],[2,0],[3,0],[0,1],[3,1]]],
+  [29, 'Éclair',         [[2,0],[1,1],[1,2],[0,3]]],
+  [30, 'Fer à cheval',   [[0,0],[0,1],[0,2],[1,2],[2,2],[2,1],[2,0]]],
+  [31, 'Serpent',        [[0,0],[1,0],[2,0],[2,1],[2,2],[3,2],[4,2]]],
+  [32, 'Grand T',        [[0,0],[1,0],[2,0],[1,1],[1,2],[1,3]]],
+  [33, 'Brique',         [[0,0],[1,0],[0,1],[1,1],[0,2],[1,2]]],
+  [34, 'Mégabloc',       [[0,0],[1,0],[2,0],[0,1],[1,1],[2,1],[0,2],[1,2],[2,2]]],
+  [35, 'Zigzag',         [[0,0],[1,1],[2,0],[3,1],[4,0]]],
+  [36, 'Domino tordu',   [[0,0],[1,1]]],
+  [37, 'Crochet',        [[0,0],[1,0],[2,0],[2,1],[2,2],[1,2]]],
+  [38, 'Grande ligne',   [[0,0],[1,0],[2,0],[3,0],[4,0],[5,0]]],
+  [39, 'Cœur',           [[0,0],[2,0],[0,1],[1,1],[2,1],[1,2]]],
+  [40, 'Sapin',          [[2,0],[1,1],[2,1],[3,1],[0,2],[1,2],[2,2],[3,2],[4,2],[2,3]]],
+  [41, 'Fantôme',        [[0,0]], 'ghost'],
+  [42, 'Fantôme L',      [[0,0],[0,1],[1,1]], 'ghost'],
+  [43, 'Radeau',         [[0,0],[1,0],[2,0]], 'raft'],
+  [44, 'Bombe',          [[0,0]], 'bomb'],
+  [45, 'Caméléon',       [[0,0],[1,0],[2,0],[1,1]], 'free'],
+  [46, 'Aimant',         [[0,0],[1,0]], 'magnet'],
+  [47, 'Glaçon',         [[0,0],[1,0],[0,1]], 'ice'],
+  [48, 'Arc-en-ciel',    [[0,0],[0,1],[1,0],[2,0],[3,0],[4,0],[4,1]], 'rainbow'],
+  [49, 'Méga-bombe',     [[0,0],[1,0]], 'bomb'],
+];
+
+// Effet de chaque pouvoir, pour l'affichage.
+export const POWERS = {
+  ghost: { icon: '👻', desc: "se pose n'importe où, sans toucher un coin" },
+  raft: { icon: '🛶', desc: "peut se poser sur l'eau" },
+  free: { icon: '🦎', desc: 'peut toucher tes pièces par un côté' },
+  bomb: { icon: '💣', desc: 'explose : casse les carrés adverses, arbres et rochers autour' },
+  magnet: { icon: '🧲', desc: 'aspire les carrés adverses qui la touchent' },
+  ice: { icon: '🧊', desc: 'gèle les adversaires : tu rejoues tout de suite' },
+  rainbow: { icon: '🌈', desc: 'rapporte le double de points' },
+};
+
+const build = ([id, name, cells, power]) => {
   const orientations = allOrientations(cells);
   return {
     id,
@@ -85,8 +132,12 @@ export const PIECES = RAW.map(([id, name, cells]) => {
     cells: normalize(cells),
     orientations,
     keys: new Set(orientations.map(shapeKey)),
+    ...(power ? { power } : {}),
   };
-});
+};
+export const PIECES = RAW.map(build);
+export const EXTRA_PIECES = EXTRA.map(build);
+export const ALL_PIECES = [...PIECES, ...EXTRA_PIECES];
 
-export const PIECE_BY_ID = Object.fromEntries(PIECES.map(p => [p.id, p]));
+export const PIECE_BY_ID = Object.fromEntries(ALL_PIECES.map(p => [p.id, p]));
 export const TOTAL_SQUARES = PIECES.reduce((s, p) => s + p.size, 0); // 89

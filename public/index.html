@@ -18,6 +18,7 @@
 </head>
 <body>
   <canvas id="bg-canvas" aria-hidden="true"></canvas>
+  <canvas id="scenery" aria-hidden="true"></canvas>
 
   <main id="app">
     <!-- ACCUEIL -->
@@ -162,11 +163,12 @@
     </ul>
     <h3>Aventure solo</h3>
     <ul class="rules">
-      <li>Affronte des adversaires de plus en plus forts (seul contre un, puis contre plusieurs). L'adversaire n°12 a 12 ans, le n°80 en a 80… et ça ne s'arrête jamais.</li>
+      <li>Affronte des adversaires de plus en plus forts. L'adversaire n°12 a 12 ans, le n°80 en a 80… et ça ne s'arrête jamais.</li>
       <li>Le plateau commence en 8×8 et grandit jusqu'à 20×20. Les adversaires gagnent des pièces, jouent mieux et ont parfois des traits spéciaux (⚡ rapide, 🪨 rochers, 🧱 bâtisseur, 🧠 génie, 🌀 ubiquité). Tous les 10 niveaux : un 👑 boss.</li>
       <li><b>Victoire :</b> avoir plus de carrés sur le plateau que l'adversaire. Tu pars avec moins de pièces que lui : à toi de mieux jouer !</li>
-      <li><b>Plusieurs adversaires :</b> à partir du n°10 ils sont 2 contre toi, et 3 à partir du n°30 (tous en noir et violet). Pour gagner, il faut battre le meilleur d'entre eux. Le plateau devient un vrai décor : plaine, forêt, montagne ou rivière, avec des arbres 🌲, des rochers 🪨 et de l'eau 🌊 infranchissables (sauf sur les ponts).</li>
-      <li><b>Or 🪙 :</b> tes points deviennent de l'or quand tu gagnes (bien moins si tu perds), et les prix montent au fil de l'aventure. Dépense-le à la 🛒 boutique : nouvelles pièces, pouvoirs (💡 indice, ↩️ annulation, ⏩ double tour, 🏓 casse-brique…) et quêtes passives (🧭 explorateur, 🎯 plein centre, 🔥 combo, 🤜 bagarreur). Plus c'est rare, plus c'est cher.</li>
+      <li><b>Toujours plus fort :</b> dès le n°10, ton adversaire peut partir de 2 endroits 🚩, puis de 3 dès le n°30. Tous les 10 niveaux, un 👑 boss arrive en bande : 2 adversaires, puis 3 (il faut battre le meilleur). Le plateau est un terrain à bâtir au milieu de la plaine, de la forêt, de la montagne ou d'une rivière : arbres 🌲, rochers 🪨 et eau 🌊 bloquent le passage (sauf sur les ponts).</li>
+      <li><b>Or 🪙 :</b> tes points deviennent de l'or quand tu gagnes (bien moins si tu perds), et les prix montent au fil de l'aventure. Dépense-le à la 🛒 boutique : plus de 100 bonus (points, or, vies, pouvoirs comme 🏓 casse-brique ou ☄️ météore, quêtes passives…) et des pièces originales, dont des pièces spéciales : 👻 fantôme (se pose n'importe où), 🛶 radeau (sur l'eau), 💣 bombe, 🧲 aimant, 🧊 glaçon, 🦎 caméléon, 🌈 arc-en-ciel. Plus c'est rare, plus c'est cher.</li>
+      <li><b>Repères :</b> la cible 🎯 marque le centre du plateau ; selon tes quêtes, un coffre 💰 ou un drapeau 🚩 apparaissent aussi. Le bouton 🎒 montre tes bonus pendant le combat.</li>
       <li><b>Défaite :</b> −1 ❤️ et tu peux retenter. Sans vie, l'aventure s'arrête. Ta progression est sauvegardée sur l'appareil.</li>
     </ul>
     <h3>Commandes</h3>

@@ -8,6 +8,15 @@ export const cornersFor = n => [[0, 0], [n - 1, 0], [n - 1, n - 1], [0, n - 1]];
 export const startsOf = (state, color) => (state.starts ? state.starts[color] : [cornersFor(sizeOf(state))[color]]);
 // Valeur d'une case rocher (infranchissable).
 export const ROCK = -2;
+export const WATER = -4;
+
+// Pouvoirs actifs pour un coup : celui de la pièce, plus un éventuel pouvoir temporaire (state.wild).
+function powersFor(state, color, pieceId) {
+  const p = pieceId != null && PIECE_BY_ID[pieceId] && PIECE_BY_ID[pieceId].power;
+  const w = state.wild && state.wild[color];
+  const pw = { ghost: p === 'ghost' || w === 'ghost', raft: p === 'raft' || w === 'raft', free: p === 'free' || w === 'free' };
+  return pw.ghost || pw.raft || pw.free ? pw : null;
+}
 
 // Couleurs contrôlées par chaque joueur (siège).
 // 2 joueurs, au choix :
@@ -91,17 +100,18 @@ export function createGame(numPlayers, {
   };
 }
 
-export function canPlace(state, color, cells) {
+export function canPlace(state, color, cells, pieceId = null) {
   const b = state.board;
   const N = sizeOf(state);
   const starts = startsOf(state, color);
-  let touch = false;
+  const pw = powersFor(state, color, pieceId);
+  let touch = !!(pw && pw.ghost);
   for (const [x, y] of cells) {
     if (x < 0 || y < 0 || x >= N || y >= N) return false;
     const i = y * N + x;
-    if (b[i] !== -1) return false;
-    if ((x > 0 && b[i - 1] === color) || (x < N - 1 && b[i + 1] === color) ||
-        (y > 0 && b[i - N] === color) || (y < N - 1 && b[i + N] === color)) return false;
+    if (b[i] !== -1 && !(pw && pw.raft && b[i] === WATER)) return false;
+    if (!(pw && pw.free) && ((x > 0 && b[i - 1] === color) || (x < N - 1 && b[i + 1] === color) ||
+        (y > 0 && b[i - N] === color) || (y < N - 1 && b[i + N] === color))) return false;
     if (touch) continue;
     // Une case de départ compte comme un coin de sa couleur.
     for (const [sx, sy] of starts) if (sx === x && sy === y) { touch = true; break; }
@@ -142,12 +152,16 @@ export function getAnchors(state, color) {
 
 // Liste les coups légaux. opts.any : s'arrête au premier ; opts.pieces : limite aux pièces données.
 export function generateMoves(state, color, opts = {}) {
-  const anchors = getAnchors(state, color);
+  let normal = null, wide = null;
   const moves = [];
-  if (!anchors.length) return moves;
   const pieceIds = [...new Set(opts.pieces || state.remaining[color])];
   for (const pid of pieceIds) {
     const piece = PIECE_BY_ID[pid];
+    // Pièces à pouvoir : on essaie toutes les cases libres (ou d'eau), pas seulement les accroches.
+    const anchors = powersFor(state, color, pid)
+      ? (wide ||= state.board.flatMap((v, i) => (v === -1 || v === WATER ? [[i % sizeOf(state), Math.floor(i / sizeOf(state))]] : [])))
+      : (normal ||= getAnchors(state, color));
+    if (!anchors.length) continue;
     const seen = new Set();
     for (let oi = 0; oi < piece.orientations.length; oi++) {
       const orient = piece.orientations[oi];
@@ -158,7 +172,7 @@ export function generateMoves(state, color, opts = {}) {
           if (seen.has(k)) continue;
           seen.add(k);
           const cells = orient.map(([x, y]) => [x + ox, y + oy]);
-          if (canPlace(state, color, cells)) {
+          if (canPlace(state, color, cells, pid)) {
             moves.push({ pieceId: pid, cells });
             if (opts.any) return moves;
           }
@@ -187,7 +201,7 @@ export function validateMove(state, move) {
     if (!Array.isArray(c) || c.length !== 2 || !Number.isInteger(c[0]) || !Number.isInteger(c[1])) return 'Forme invalide.';
   }
   if (!piece.keys.has(shapeKey(cells))) return 'Forme invalide.';
-  if (!canPlace(state, color, cells)) {
+  if (!canPlace(state, color, cells, piece.id)) {
     return state.placed[color] === 0
       ? 'La première pièce doit couvrir ton coin de départ.'
       : 'La pièce doit toucher ta couleur par un coin, jamais par un côté.';
@@ -207,6 +221,7 @@ export function applyMove(state, move) {
   state.placed[color]++;
   state.lastPiece[color] = move.pieceId;
   state.history.push({ c: color, p: move.pieceId, cells });
+  if (state.wild && state.wild[color]) delete state.wild[color];
   if (state.time && state.turnStart) {
     const spent = Math.max(0, Date.now() - state.turnStart);
     state.time[color] += spent;

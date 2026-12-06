@@ -83,11 +83,12 @@ function cheapScore(state, color, move) {
 function withMove(state, color, move, fn) {
   const b = state.board;
   const N = sizeOf(state);
+  const prev = move.cells.map(([x, y]) => b[y * N + x]);
   for (const [x, y] of move.cells) b[y * N + x] = color;
   state.placed[color]++;
   try { return fn(); } finally {
     state.placed[color]--;
-    for (const [x, y] of move.cells) b[y * N + x] = -1;
+    move.cells.forEach(([x, y], k) => { b[y * N + x] = prev[k]; });
   }
 }
 

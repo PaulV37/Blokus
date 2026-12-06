@@ -1,19 +1,19 @@
-import { BOARD_SIZE, COLORS, PIECES, PIECE_BY_ID, transform, shapeKey } from './shared/pieces.js';
+import { BOARD_SIZE, COLORS, PIECES, ALL_PIECES, PIECE_BY_ID, POWERS, transform, shapeKey } from './shared/pieces.js';
 import {
   createGame, validateMove, applyMove, canPlace, getAnchors, generateMoves, seatColors, gameSeatColors, colorScore,
-  sizeOf, hasAnyMove, advanceTurn,
+  sizeOf, hasAnyMove, advanceTurn, WATER,
 } from './shared/game.js';
 import {
-  PLAYER, ENEMY, TRAITS, BIOMES, foeNames, enemyDecksFor, PERKS, RARITY, TIER_LABEL, QUESTS, CONTACT_GOAL, COMBO_GOAL, makeEnemy, rollShop, rerollPrice,
-  priceOf, applyOffer, newRun, loadRun, saveRun, clearRun, bestLevel, recordBest, fightSetup, fightScore, goldReward,
-  questProgress, centerCells, questCorners, breakerPath, enemyDeckFor, maxStack,
+  PLAYER, ENEMY, TRAITS, BIOMES, foeNames, PERKS, RARITY, TIER_LABEL, QUESTS, QUEST_DEFS, POWERS_KEYS, rollShop, rerollPrice,
+  priceOf, applyOffer, newRun, loadRun, saveRun, clearRun, bestLevel, recordBest, fightSetup, fightScore, settleFight,
+  questProgress, questsReached, breakerPath, blastCells, enemyDeckFor, foeStarts, TREE, ROCK,
 } from './rogue.js';
 
 // Taille du plateau de la partie en cours (20 en classique, plus petit en aventure).
 let N = BOARD_SIZE;
 import { chooseMove, AI_LEVELS, pickAiName } from './shared/ai.js';
 import * as sfx from './audio.js';
-import { BoardView, drawTile } from './board.js';
+import { BoardView, drawTile, paintScenery } from './board.js';
 import { EMOTES } from './shared/emotes.js';
 import { botSnapshot, botReactions, pickBotEmotes, SLOW_TURN_MS, slowEmote } from './shared/botchat.js';
 
@@ -66,12 +66,24 @@ document.addEventListener('pointerdown', e => { if (e.pointerType) S.pointerType
 // ======================================================================
 // Utilitaires d'interface
 // ======================================================================
+// Paysage autour du plateau en mode aventure.
+function setScenery(decor) {
+  const on = !!decor;
+  document.body.classList.toggle('scenic', on);
+  if (!on) return;
+  const key = decor.biome + '|' + innerWidth + 'x' + innerHeight + '|' + (S.game ? S.game.id : '');
+  if (key === S.sceneryKey) return;
+  S.sceneryKey = key;
+  paintScenery($('#scenery'), decor.biome, (S.game && S.game.size) || 1);
+}
+addEventListener('resize', () => { if (document.body.classList.contains('scenic') && S.game && S.game.decor) setScenery(S.game.decor); });
+
 function show(screen) {
   S.screen = screen;
   document.querySelectorAll('.screen').forEach(el => el.classList.toggle('active', el.id === 'screen-' + screen));
   document.body.classList.toggle('in-game', screen === 'game');
   if (screen === 'home') updateHomeRogue();
-  if (screen !== 'game' && typeof setDarkFoes === 'function') setDarkFoes(false);
+  if (screen !== 'game' && typeof setDarkFoes === 'function') { setDarkFoes(false); document.body.classList.remove('scenic'); }
   if (screen === 'game') requestAnimationFrame(fitBoard);
 }
 
@@ -119,11 +131,12 @@ function dotHTML(c, sm = false) {
 function pieceSVG(cells, color) {
   const w = Math.max(...cells.map(c => c[0])) + 1;
   const h = Math.max(...cells.map(c => c[1])) + 1;
-  const ox = (5 - w) / 2, oy = (5 - h) / 2;
+  const V = Math.max(5, w, h);
+  const ox = (V - w) / 2, oy = (V - h) / 2;
   const rects = cells.map(([x, y]) =>
     `<rect x="${x + ox + 0.06}" y="${y + oy + 0.06}" width="0.88" height="0.88" rx="0.2" fill="url(#pg${color})" stroke="rgba(255,255,255,.35)" stroke-width="0.06"/>`
   ).join('');
-  return `<svg viewBox="0 0 5 5">${rects}</svg>`;
+  return `<svg viewBox="0 0 ${V} ${V}">${rects}</svg>`;
 }
 
 // Dégradés partagés par toutes les vignettes.
@@ -429,17 +442,20 @@ function localApply(g, move) {
   let fx = null;
   if (solo) {
     fx = soloQuests(g, move);
-    const armed = S.solo.armed;
-    if ((armed || fx.again) && !g.finished) {
-      S.solo.armed = false;
-      if (g.remaining[PLAYER].length && hasAnyMove(g, PLAYER)) {
-        if (armed) S.solo.charges.double--;
-        g.out[PLAYER] = false;
-        g.turn = PLAYER;
-        g.turnStart = Date.now();
-        fx.msgs.push(armed ? '⏩ Double tour !' : '🔥 COMBO ! Tu rejoues !');
-      }
-    }
+    const so = S.solo;
+    // Tu rejoues ? (double tour, grasse matinée, quête, glaçon, ère glaciaire)
+    const reason = so.armed ? (so.armed === true ? 'double' : 'late') : fx.again ? 'quest' : so.extraTurns > 0 ? 'ice' : null;
+    if (reason && !g.finished && g.remaining[PLAYER].length && hasAnyMove(g, PLAYER)) {
+      if (reason === 'double') so.charges.double--;
+      if (reason === 'double' || reason === 'late') so.armed = false;
+      if (reason === 'ice') so.extraTurns--;
+      g.out[PLAYER] = false;
+      g.turn = PLAYER;
+      g.turnStart = Date.now();
+      if (reason === 'double') fx.msgs.push('⏩ Double tour !');
+      if (reason === 'late') fx.msgs.push('😪 Ils dorment encore : pose une autre pièce !');
+      if (reason === 'ice') fx.msgs.push('❄️ Ère glaciaire : tu rejoues !');
+    } else if (reason === 'late' || reason === 'double') so.armed = false;
     fixTurn(g);
   }
   onGameUpdate();
@@ -502,6 +518,7 @@ function enterGame(fresh) {
     ? S.game.colorsInPlay.flatMap(c => S.game.starts[c].map(([x, y]) => ({ c, x, y })))
     : null);
   board.setDecor(S.game.decor || null);
+  setScenery(S.game.decor || null);
   board.setColorsInPlay(S.game.colorsInPlay);
   board.setBoard(S.game.board);
   board.setLastMove(null);
@@ -632,7 +649,7 @@ function renderTray() {
   }
   // Ajouter les pièces manquantes, dans l'ordre.
   let k = 0;
-  for (const p of PIECES) {
+  for (const p of ALL_PIECES) {
     if (!remaining.has(p.id) || trayState.buttons.has(p.id)) continue;
     const b = document.createElement('button');
     b.className = 'piece-btn';
@@ -664,7 +681,7 @@ function renderTray() {
     const cells = S.sel && S.sel.pieceId === id ? selCells() : p.cells;
     const n = counts[id] || 0;
     const gm = goldMult(color, id);
-    const html = pieceSVG(cells, color) + `<span class="pts${gm > 1 ? ' gold' : ''}">${gm > 1 ? '💰' : ''}+${p.size * gm}</span>` + (n > 1 ? `<span class="count">×${n}</span>` : '');
+    const html = pieceSVG(cells, color) + `<span class="pts${gm > 1 ? ' gold' : ''}">${gm > 1 ? '💰' : ''}+${p.size * gm}</span>` + (n > 1 ? `<span class="count">×${n}</span>` : '') + (p.power ? `<span class="pw" title="${esc(POWERS[p.power].desc)}">${POWERS[p.power].icon}</span>` : '');
     if (btn.dataset.svg !== html) {
       // Un exemplaire vient d'être posé : petit rebond.
       if (btn.dataset.count && +btn.dataset.count > n) {
@@ -1103,7 +1120,7 @@ function ghostCells() {
 
 function ghostValid() {
   const cells = ghostCells();
-  return !!cells && canPlace(S.game, S.game.turn, cells);
+  return !!cells && canPlace(S.game, S.game.turn, cells, S.sel.pieceId);
 }
 
 function updateGhost() {
@@ -1114,7 +1131,7 @@ function updateGhost() {
     if (isMyTurn()) sendHover(null, false);
     return;
   }
-  const valid = canPlace(S.game, S.game.turn, cells);
+  const valid = canPlace(S.game, S.game.turn, cells, S.sel.pieceId);
   board.setGhost({ cells, color: S.game.turn, valid, label: `+${cells.length * goldMult(S.game.turn, S.sel.pieceId)} pts` });
   $('#btn-place').disabled = !valid;
   sendHover(cells, valid);
@@ -1788,11 +1805,11 @@ const hearts = n => (n <= 6 ? '❤️'.repeat(Math.max(0, n)) : `❤️ ×${n}`)
 
 // Points ×2 pour une pièce en or (mode aventure, joueur seulement).
 function goldMult(color, pieceId) {
-  return S.solo && color === PLAYER && S.solo.run.gold.includes(pieceId) ? 2 : 1;
+  return S.solo && color === PLAYER && (S.solo.run.gold.includes(pieceId) || PIECE_BY_ID[pieceId].power === 'rainbow') ? 2 : 1;
 }
 
 function soloScore(color) {
-  return fightScore(S.game, color, S.solo.run, color === PLAYER ? S.solo.q.extra : 0);
+  return fightScore(S.game, color, S.solo.run, color === PLAYER ? S.solo.q : null);
 }
 
 function updateHomeRogue() {
@@ -1821,31 +1838,44 @@ function miniPieces(ids, gold = []) {
   for (const id of ids) counts.set(id, (counts.get(id) || 0) + 1);
   return [...counts.keys()].sort((a, b) => a - b).map(id => {
     const n = counts.get(id);
-    const g = gold.includes(id);
-    return `<span class="mini-piece${g ? ' gold' : ''}" title="${PIECE_BY_ID[id].name}${g ? ' (en or : points ×2)' : ''}">${pieceSVG(PIECE_BY_ID[id].cells, g ? 'gold' : 0)}${n > 1 ? `<span class="count">×${n}</span>` : ''}</span>`;
+    const p = PIECE_BY_ID[id];
+    const g = gold.includes(id) || p.power === 'rainbow';
+    const pw = p.power ? POWERS[p.power] : null;
+    const title = `${p.name}${g ? ' (points ×2)' : ''}${pw ? ` : ${pw.desc}` : ''}`;
+    return `<span class="mini-piece${g ? ' gold' : ''}" title="${esc(title)}">${pieceSVG(p.cells, g ? 'gold' : 0)}${n > 1 ? `<span class="count">×${n}</span>` : ''}${pw ? `<span class="pw">${pw.icon}</span>` : ''}</span>`;
   }).join('');
 }
 
 const squaresOf = ids => ids.reduce((t, id) => t + PIECE_BY_ID[id].size, 0);
 
+// Liste des bonus possédés (avec les charges restantes pendant un combat).
+function perkListHTML(run, charges, emptyText) {
+  const items = Object.entries(run.perks).filter(([k, n]) => n > 0 && PERKS[k]).map(([k, n]) => {
+    const p = PERKS[k];
+    const left = charges && charges[k] != null ? ` · <b>${charges[k]} restant${charges[k] > 1 ? 's' : ''}</b>` : '';
+    return `<div class="perk${p.kind === 'quest' ? ' quest' : ''}"><span class="pi">${p.icon}</span><span><b>${p.name}${n > 1 ? ` ×${n}` : ''}</b><small>${p.desc}${left}</small></span></div>`;
+  }).join('');
+  return items || `<p class="hint">${emptyText || 'Aucun bonus pour l\'instant. Passe à la boutique 🛒 entre deux combats !'}</p>`;
+}
+
 function renderRogue() {
   const run = S.rogue;
   const e = run.enemy;
   $('#rogue-lives').innerHTML = `${hearts(run.lives)} <span class="coins">🪙 ${run.coins}</span>`;
-  const perks = Object.entries(run.perks).filter(([, n]) => n > 0).map(([k, n]) =>
-    `<div class="perk${PERKS[k].kind === 'quest' ? ' quest' : ''}" title="${esc(PERKS[k].desc)}"><span class="pi">${PERKS[k].icon}</span><span><b>${PERKS[k].name}${n > 1 ? ` ×${n}` : ''}</b><small>${PERKS[k].desc}</small></span></div>`).join('');
   const tier = TIER_LABEL[TIER_KEYS[e.tier]];
   const foes = e.foes || [e];
   const eDeck = enemyDeckFor(run);
   const diff = squaresOf(eDeck) - squaresOf(run.deck);
   const biome = BIOMES[e.biome] || BIOMES.plain;
+  const starts = foeStarts(run);
+  const nPerks = Object.values(run.perks).filter(n => n > 0).length;
   $('#rogue-body').innerHTML = `
     <div class="enemy-card${e.boss ? ' boss' : ''}">
       <div class="lvl">Adversaire n°${e.level}${e.boss ? ' · 👑 BOSS' : ''}${foes.length > 1 ? ` · ⚔️ ${foes.length} contre toi` : ''}</div>
       <div class="avatar${foes.length > 1 ? ' multi' : ''}">${foes.map(x => `<span>${x.avatar}</span>`).join('')}</div>
       <div class="ename">${esc(foeNames(e))}</div>
       <div class="eage">${foes.map(x => plural(x.age, 'an')).join(' · ')} · IA ${tier}${run.perks.sleep ? ' · 😴 endormi·e' : ''}</div>
-      <div class="estats"><span>${biome.icon} ${biome.name} ${e.size}×${e.size}</span><span>🧩 ${plural(eDeck.length, 'pièce')}${foes.length > 1 ? ' chacun' : ''} · ${squaresOf(eDeck)} carrés${diff > 0 ? ` <b class="warn">(${diff} de plus que toi)</b>` : ''}</span></div>
+      <div class="estats"><span>${biome.icon} ${biome.name} ${e.size}×${e.size}</span><span>🧩 ${plural(eDeck.length, 'pièce')}${foes.length > 1 ? ' chacun' : ''} · ${squaresOf(eDeck)} carrés${diff > 0 ? ` <b class="warn">(${diff} de plus que toi)</b>` : ''}</span>${starts > 1 ? `<span><b class="warn">🚩 ${starts} points de départ</b></span>` : ''}</div>
       ${e.traits.length ? `<div class="traits">${e.traits.map(t => `<div class="trait"><b>${TRAITS[t].icon} ${TRAITS[t].name}</b><small>${TRAITS[t].desc}</small></div>`).join('')}</div>` : ''}
     </div>
     <div class="btn-row">
@@ -1854,8 +1884,8 @@ function renderRogue() {
     </div>
     <h3 class="rsec">Tes pièces <small>${plural(run.deck.length, 'pièce')} · ${squaresOf(run.deck)} carrés</small></h3>
     <div class="mini-tray rogue-deck">${miniPieces(run.deck, run.gold)}</div>
-    <h3 class="rsec">Tes bonus</h3>
-    <div class="perk-list">${perks || '<p class="hint">Aucun pour l\'instant. Gagne de l\'or 🪙 en combat et dépense-le à la boutique !</p>'}</div>
+    <h3 class="rsec">Tes bonus <small>${nPerks ? plural(nPerks, 'bonus').replace('bonuss', 'bonus') : ''}</small></h3>
+    <div class="perk-list">${perkListHTML(run, null, 'Aucun pour l\'instant. Gagne de l\'or 🪙 en combat et dépense-le à la boutique !')}</div>
     <p class="hint center rogue-foot">Chaque carré posé rapporte 1 point ; à la fin d'une victoire, tes points deviennent de l'or 🪙.<br>
       Une défaite coûte une vie ❤️ et rapporte bien moins d'or.<br>
       🏅 Record : adversaire n°${Math.max(bestLevel(), run.level)} · ${plural(run.wins, 'victoire')} · 🪙 ${run.earned || 0} gagnés au total<br>
@@ -1883,49 +1913,86 @@ function startFight() {
     const k = setup.foeColors.indexOf(c);
     return { type: 'ai', aiLevel: setup.aiLevel, name: `${e.boss && k === 0 ? '👑 ' : ''}${foes[k].name}`, connected: true };
   });
+  const charges = {};
+  for (const k of POWERS_KEYS) if (run.perks[k]) charges[k] = run.perks[k];
   S.solo = {
-    run, setup,
-    charges: { hint: run.perks.hint || 0, undo: run.perks.undo || 0, double: run.perks.double || 0, breaker: run.perks.breaker || 0 },
-    armed: false,
+    run, setup, charges,
+    foeColors: setup.foeColors,
+    armed: setup.openingDouble ? 'late' : false,
+    extraTurns: 0,
     busy: false,
     undoSnap: null,
-    q: { done: {}, combo: 0, contacts: 0, extra: 0 },
+    q: { done: {}, extra: 0, gold: 0, usedPower: false },
   };
-  S.solo.foeColors = setup.foeColors;
+  const n = setup.size;
   S.game = createGame(setup.numPlayers, {
-    size: setup.size, decks: setup.decks, extraStarts: setup.extraStarts, rocks: setup.obstacles, first: setup.first,
-    decor: { biome: setup.biome, bridges: setup.bridges },
+    size: n, decks: setup.decks, extraStarts: setup.extraStarts, rocks: setup.obstacles, first: setup.first,
+    decor: {
+      biome: setup.biome, bridges: setup.bridges, marks: setup.marks,
+      water: setup.obstacles.filter(o => o[2] === WATER).map(([x, y]) => y * n + x),
+    },
   });
   S.clockOffset = 0;
   S.botLast = {};
   enterGame(true);
   banner(foes.length > 1 ? `${foes.map(x => x.avatar).join('')} ${foes.length} adversaires !` : `${e.avatar} ${e.name}, ${plural(e.age, 'an')}`, ENEMY);
-  const notes = [];
+  const notes = [...setup.notes];
+  if (setup.gifts.length) notes.push(`🎁 Pour ce combat : ${setup.gifts.map(id => PIECE_BY_ID[id].name).join(', ')}`);
   if (setup.stolen.length) notes.push(`🦊 Tu as volé : ${setup.stolen.map(id => PIECE_BY_ID[id].name).join(', ')}`);
   if (setup.slept) notes.push('😴 Ton adversaire est tout endormi');
   if (setup.lost.length) notes.push(`😱 ${e.name} t'a pris : ${setup.lost.map(id => PIECE_BY_ID[id].name).join(', ')}`);
   if (setup.first === ENEMY) notes.push('⚡ Ton adversaire joue en premier');
+  if (setup.openingDouble) notes.push('😪 Grasse matinée : tu poses 2 pièces pour commencer');
+  const starts = setup.extraStarts[ENEMY] ? setup.extraStarts[ENEMY].length + 1 : 1;
+  if (starts > 1) notes.push(`🚩 ${e.name} peut partir de ${starts} endroits !`);
   if (foes.length > 1) notes.push(`⚔️ ${foeNames(e)} : bats-les tous !`);
+  if (setup.marks.chest) notes.push('🗝️ Un coffre 💰 est caché sur le plateau');
   if (notes.length) setTimeout(() => toast(notes.join(' · ')), 1400);
+}
+
+// Libellés des pouvoirs dans la barre du combat.
+const POWER_LABEL = {
+  hint: '💡 Indice', undo: '↩️ Annuler', double: '⏩ Double tour', breaker: '🏓 Casse-brique', meteor: '☄️ Météore',
+  swap: '🔄 Échange', fire: '🔥 Incendie', dynamite: '🧯 Dynamite', portal: '🌀 Portail', arrow: '🏹 Flèche',
+  magnet: '🧲 Aimant', storm: '🌩️ Foudre', iceAge: '❄️ Ère glaciaire',
+};
+
+// Un pouvoir est-il utilisable maintenant ?
+function powerReady(k) {
+  const g = S.game, so = S.solo;
+  const has = pred => g.board.some(pred);
+  switch (k) {
+    case 'undo': return !!so.undoSnap;
+    case 'fire': return has(v => v === TREE);
+    case 'dynamite': return has(v => v === ROCK);
+    case 'arrow': case 'storm': case 'meteor': case 'breaker': return has(v => so.foeColors.includes(v));
+    case 'magnet': return magnetTargets(4).length > 0;
+    case 'swap': return g.remaining[PLAYER].some(id => PIECE_BY_ID[id].size < 5 && !PIECE_BY_ID[id].power);
+    case 'portal': return !(g.wild && g.wild[PLAYER]);
+    case 'iceAge': return so.extraTurns === 0;
+    default: return true;
+  }
 }
 
 function renderSoloBar() {
   const bar = $('#solo-bar');
   if (!S.solo || !S.game) { bar.hidden = true; return; }
   bar.hidden = false;
-  const { run, charges, armed, undoSnap, q } = S.solo;
+  const { run, charges, armed, q, extraTurns } = S.solo;
   const my = isMyTurn();
-  const btn = (act, label, n, ok, on = false) => (n > 0
-    ? `<button class="sbtn${on ? ' on' : ''}" data-act="${act}"${my && ok ? '' : ' disabled'}>${label} <b>${n}</b></button>` : '');
+  const g = S.game;
+  const btns = POWERS_KEYS.filter(k => charges[k] > 0).map(k => {
+    const on = (k === 'double' && armed === true) || (k === 'iceAge' && extraTurns > 0) || (k === 'portal' && g.wild && g.wild[PLAYER]);
+    const label = on ? `${POWER_LABEL[k].split(' ')[0]} Activé !` : POWER_LABEL[k];
+    const ok = my && (on || powerReady(k));
+    return `<button class="sbtn${on ? ' on' : ''}" data-act="${k}" title="${esc(PERKS[k].desc)}"${ok ? '' : ' disabled'}>${label} <b>${charges[k]}</b></button>`;
+  }).join('');
   const quests = QUESTS.filter(k => run.perks[k]).map(k => {
-    const p = questProgress(k, S.game, q);
+    const p = questProgress(k, g, run, q);
     return `<span class="quest${p.done ? ' done' : ''}" title="${esc(PERKS[k].desc)}">${PERKS[k].icon} ${p.done ? '✅' : p.text}</span>`;
   }).join('');
   const html = `<span class="sinfo">N°${run.enemy.level} · ${hearts(run.lives)} · <span class="coins" title="Ton or (le score de ce combat s'y ajoute si tu gagnes)">🪙 ${run.coins} <i>+${soloScore(PLAYER).total}</i></span></span>` +
-    btn('hint', '💡 Indice', charges.hint, true) +
-    btn('undo', '↩️ Annuler', charges.undo, !!undoSnap) +
-    btn('double', armed ? '⏩ Activé !' : '⏩ Double tour', charges.double, true, armed) +
-    btn('breaker', '🏓 Casse-brique', charges.breaker, true) +
+    btns +
     '<button class="sbtn bag" data-act="bag" title="Voir tes bonus">🎒 Mes bonus</button>' +
     (quests ? `<span class="quests">${quests}</span>` : '');
   if (bar.dataset.html !== html) { bar.innerHTML = html; bar.dataset.html = html; }
@@ -1934,19 +2001,12 @@ function renderSoloBar() {
 $('#solo-bar').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b || b.disabled || !S.solo) return;
   sfx.unlock();
-  if (b.dataset.act === 'bag') { sfx.click(); showBag(); return; }
-  if (b.dataset.act === 'hint') soloHint();
-  else if (b.dataset.act === 'undo') soloUndo();
-  else if (b.dataset.act === 'breaker') soloBreaker();
-  else if (b.dataset.act === 'double') {
-    S.solo.armed = !S.solo.armed;
-    sfx.select();
-    if (S.solo.armed) toast('⏩ Ton prochain coup sera suivi d\'un deuxième !');
-    refreshUI();
-  }
+  const act = b.dataset.act;
+  if (act === 'bag') { sfx.click(); showBag(); return; }
+  soloPower(act);
 });
 
-// Après une capture ou un casse-brique : remet en jeu une couleur qui peut de nouveau jouer,
+// Après une capture ou une destruction : remet en jeu une couleur qui peut de nouveau jouer,
 // et passe la main si le joueur actuel est coincé.
 function fixTurn(g) {
   if (g.finished) return;
@@ -1954,61 +2014,95 @@ function fixTurn(g) {
   if (!hasAnyMove(g, g.turn)) advanceTurn(g);
 }
 
-// Quêtes passives, vérifiées après chacun de tes coups.
-function soloQuests(g, move) {
-  const { q, run } = S.solo;
-  const perks = run.perks;
-  const n = g.size;
-  const fx = { msgs: [], again: false, flash: [] };
-  let contacts = 0;
-  for (const [x, y] of move.cells) {
-    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+const N4 = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+// Carrés adverses collés (par un côté) à tes carrés ; around : limite aux cases données.
+function magnetTargets(max, around = null) {
+  const g = S.game, n = g.size, so = S.solo;
+  const out = new Map();
+  const src = around || g.board.flatMap((v, i) => (v === PLAYER ? [[i % n, Math.floor(i / n)]] : []));
+  for (const [x, y] of src) {
+    for (const [dx, dy] of N4) {
       const nx = x + dx, ny = y + dy;
-      if (nx >= 0 && ny >= 0 && nx < n && ny < n && S.solo.foeColors.includes(g.board[ny * n + nx])) contacts++;
+      if (nx < 0 || ny < 0 || nx >= n || ny >= n) continue;
+      const v = g.board[ny * n + nx];
+      if (so.foeColors.includes(v)) out.set(ny * n + nx, [nx, ny, v]);
     }
   }
-  q.contacts += contacts;
-  q.combo = move.cells.length === 5 ? q.combo + 1 : 0;
-  const nameOf = c => S.seats[g.colorOwner[c]].name;
-  const foe = nameOf(ENEMY);
+  return shuffle([...out.values()]).slice(0, max);
+}
+const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 
-  if (perks.qContact && !q.done.qContact && q.contacts >= CONTACT_GOAL) {
-    q.done.qContact = true;
-    // Celui qui a le plus de carrés en réserve perd sa plus grosse pièce.
-    const target = S.solo.foeColors.reduce((best, c) => (squaresOf(g.remaining[c]) > squaresOf(g.remaining[best]) ? c : best));
-    const rem = g.remaining[target];
-    if (rem.length) {
-      let bi = 0;
-      rem.forEach((id, j) => { if (PIECE_BY_ID[id].size > PIECE_BY_ID[rem[bi]].size) bi = j; });
-      const id = rem.splice(bi, 1)[0];
-      fx.msgs.push(`🤜 Bagarreur ! ${nameOf(target)} perd son ${PIECE_BY_ID[id].name}`);
-    }
+// Biggest piece removal for a foe; returns the removed id or null.
+function takeBiggest(g, c) {
+  const rem = g.remaining[c];
+  if (!rem.length) return null;
+  let bi = 0;
+  rem.forEach((id, j) => { if (PIECE_BY_ID[id].size > PIECE_BY_ID[rem[bi]].size) bi = j; });
+  return rem.splice(bi, 1)[0];
+}
+
+const questShort = k => PERKS[k].name.replace('Quête : ', '').replace(/^./, ch => ch.toUpperCase());
+
+// Après chacun de tes coups : pouvoir de la pièce posée, puis quêtes réussies.
+function soloQuests(g, move) {
+  const so = S.solo;
+  const { q, run } = so;
+  const n = g.size;
+  const fx = { msgs: [], again: false, flash: [], boom: [] };
+  const nameOf = c => S.seats[g.colorOwner[c]].name;
+
+  const power = PIECE_BY_ID[move.pieceId].power;
+  if (power === 'bomb') {
+    const hit = blastCells(g, move.cells, so.foeColors);
+    for (const [x, y] of hit) g.board[y * n + x] = -1;
+    fx.boom.push(...hit);
+    fx.msgs.push(hit.length ? `💣 BOUM ! ${plural(hit.length, 'case')} pulvérisée${hit.length > 1 ? 's' : ''} !` : '💣 Pschitt… rien à casser autour.');
+  } else if (power === 'magnet') {
+    const got = magnetTargets(6, move.cells);
+    for (const [x, y] of got) g.board[y * n + x] = PLAYER;
+    fx.flash.push(...got);
+    fx.msgs.push(got.length ? `🧲 L'aimant aspire ${plural(got.length, 'carré')} adverse${got.length > 1 ? 's' : ''} !` : '🧲 Rien à aspirer…');
+  } else if (power === 'ice') {
+    fx.again = true;
+    fx.msgs.push('🧊 Glaçon : tes adversaires sont gelés, tu rejoues !');
   }
-  if (perks.qCombo && !q.done.qCombo && q.combo >= COMBO_GOAL) { q.done.qCombo = true; fx.again = true; }
-  if (perks.qCenter && !q.done.qCenter && centerCells(n).some(([x, y]) => move.cells.some(c => c[0] === x && c[1] === y))) {
-    q.done.qCenter = true;
-    q.extra += 15;
-    fx.msgs.push('🎯 Plein centre ! +15 points');
-    fx.flash.push(...move.cells);
-  }
-  if (perks.qCorners && !q.done.qCorners && questCorners(g).every(([x, y]) => g.board[y * n + x] === PLAYER)) {
-    const first = g.history.find(ev => !ev.pass && ev.c === ENEMY);
-    if (first) {
-      q.done.qCorners = true;
+
+  for (const k of questsReached(g, run, q)) {
+    const r = QUEST_DEFS[k].reward;
+    const label = `${PERKS[k].icon} ${questShort(k)} !`;
+    q.done[k] = true;
+    if (r.type === 'points') { q.extra += r.n; fx.msgs.push(`${label} +${r.n} points`); fx.flash.push(...move.cells); }
+    else if (r.type === 'gold') { q.gold += r.n; fx.msgs.push(`${label} +${r.n} 🪙`); fx.flash.push(...move.cells); }
+    else if (r.type === 'again') { fx.again = true; fx.msgs.push(`${label} Tu rejoues !`); }
+    else if (r.type === 'ball') { so.charges.breaker = (so.charges.breaker || 0) + 1; fx.msgs.push(`${label} +1 balle de casse-brique 🏓`); }
+    else if (r.type === 'steal') {
+      // L'adversaire visé (le principal, ou celui qui a le plus de réserve) perd ses plus grosses pièces.
+      const target = r.main ? ENEMY : so.foeColors.reduce((best, c) => (squaresOf(g.remaining[c]) > squaresOf(g.remaining[best]) ? c : best));
+      const ids = [];
+      for (let i = 0; i < r.n; i++) { const id = takeBiggest(g, target); if (id) ids.push(id); }
+      fx.msgs.push(ids.length ? `${label} ${nameOf(target)} perd : ${ids.map(id => PIECE_BY_ID[id].name).join(', ')}` : `${label} (plus rien à lui prendre)`);
+    } else if (r.type === 'convert') {
+      const first = g.history.find(ev => !ev.pass && ev.c === ENEMY);
+      if (!first) { q.done[k] = false; continue; }
       const conv = first.cells.filter(([x, y]) => g.board[y * n + x] === ENEMY);
       for (const [x, y] of conv) g.board[y * n + x] = PLAYER;
       fx.flash.push(...conv);
-      fx.msgs.push(`🧭 Explorateur ! La 1re pièce de ${foe} devient la tienne !`);
+      fx.msgs.push(`${label} La 1re pièce de ${nameOf(ENEMY)} devient la tienne !`);
     }
   }
   return fx;
 }
 
 function playQuestFx(fx) {
-  if (!fx.msgs.length && !fx.flash.length) return;
+  if (!fx.msgs.length && !fx.flash.length && !fx.boom.length) return;
   const delay = Math.max(0, S.animUntil - performance.now()) + 150;
   setTimeout(() => {
     fx.msgs.forEach((m, i) => setTimeout(() => { toast(m); sfx.bonus(); vibrate([60, 40, 120]); }, i * 1500));
+    for (const [x, y, v] of fx.boom) {
+      board.burst(x, y, v >= 0 ? v : 1, 16, 1.5);
+      board.floatText(x + 0.5, y, '💥', null, { scale: 0.8, dur: 900 });
+    }
+    if (fx.boom.length) { sfx.block(2); board.shake(2); }
     if (fx.flash.length) {
       for (const [x, y] of fx.flash) board.burst(x, y, PLAYER, 12, 1.2);
       flashBoard(PLAYER);
@@ -2017,13 +2111,110 @@ function playQuestFx(fx) {
   }, delay);
 }
 
+// Utilise un pouvoir.
+function soloPower(k) {
+  const so = S.solo;
+  if (!so || !isMyTurn() || so.busy) return;
+  if (k === 'double') {
+    if (!so.charges.double) return;
+    so.armed = so.armed === true ? false : true;
+    sfx.select();
+    if (so.armed) toast('⏩ Ton prochain coup sera suivi d\'un deuxième !');
+    refreshUI();
+    return;
+  }
+  if (!so.charges[k] || !powerReady(k)) return;
+  if (k === 'hint') { soloHint(); return; }
+  if (k === 'undo') { soloUndo(); return; }
+  if (k === 'breaker') { soloBreaker(); return; }
+  const g = S.game, n = g.size;
+  const spend = () => { so.charges[k]--; so.q.usedPower = true; so.undoSnap = null; };
+  const cellsOf = pred => g.board.flatMap((v, i) => (pred(v) ? [[i % n, Math.floor(i / n), v]] : []));
+  // Pièce adverse encore (en partie) sur le plateau, pour la flèche et la foudre.
+  const foeMoves = () => g.history.filter(ev => !ev.pass && so.foeColors.includes(ev.c))
+    .map(ev => ({ ev, cells: ev.cells.filter(([x, y]) => g.board[y * n + x] === ev.c).map(([x, y]) => [x, y, ev.c]) }))
+    .filter(m => m.cells.length);
+  switch (k) {
+    case 'meteor': spend(); destroyCells(shuffle(cellsOf(v => so.foeColors.includes(v))).slice(0, 3), '☄️', n2 => `☄️ Météore : ${plural(n2, 'carré')} écrasé${n2 > 1 ? 's' : ''} !`); return;
+    case 'fire': spend(); destroyCells(cellsOf(v => v === TREE), '🔥', n2 => `🔥 Incendie : ${plural(n2, 'arbre')} brûlé${n2 > 1 ? 's' : ''} !`, 90); return;
+    case 'dynamite': spend(); destroyCells(cellsOf(v => v === ROCK), '💥', n2 => `🧯 Dynamite : ${plural(n2, 'rocher')} pulvérisé${n2 > 1 ? 's' : ''} !`, 90); return;
+    case 'arrow': { spend(); const m = foeMoves().pop(); destroyCells(m.cells, '🏹', () => `🏹 Flèche : le ${PIECE_BY_ID[m.ev.p].name} de ${S.seats[g.colorOwner[m.ev.c]].name} est détruit !`); return; }
+    case 'storm': { spend(); const m = foeMoves().sort((a, b) => b.cells.length - a.cells.length)[0]; destroyCells(m.cells, '⚡', () => `🌩️ Foudre : le ${PIECE_BY_ID[m.ev.p].name} de ${S.seats[g.colorOwner[m.ev.c]].name} est foudroyé !`); return; }
+    case 'magnet': {
+      spend();
+      const got = magnetTargets(4);
+      for (const [x, y] of got) { g.board[y * n + x] = PLAYER; board.burst(x, y, PLAYER, 12, 1.2); }
+      board.setBoard(g.board); flashBoard(PLAYER); sfx.bonus();
+      toast(`🧲 Aimant : ${plural(got.length, 'carré')} adverse${got.length > 1 ? 's' : ''} devien${got.length > 1 ? 'nent' : 't'} les tiens !`);
+      fixTurn(g); onGameUpdate();
+      return;
+    }
+    case 'swap': {
+      spend();
+      const rem = g.remaining[PLAYER];
+      let si = -1;
+      rem.forEach((id, j) => { const p = PIECE_BY_ID[id]; if (p.size < 5 && !p.power && (si < 0 || p.size < PIECE_BY_ID[rem[si]].size)) si = j; });
+      const pentas = PIECES.filter(p => p.size === 5);
+      const nu = pentas[Math.floor(Math.random() * pentas.length)].id;
+      const old = rem[si];
+      rem[si] = nu;
+      if (S.sel && S.sel.pieceId === old) { S.sel = null; S.ghostPos = null; }
+      sfx.bonus();
+      toast(`🔄 Échange : ton ${PIECE_BY_ID[old].name} devient un ${PIECE_BY_ID[nu].name} !`);
+      fixTurn(g); onGameUpdate();
+      return;
+    }
+    case 'portal':
+      spend();
+      g.wild = { ...(g.wild || {}), [PLAYER]: 'ghost' };
+      sfx.zap();
+      toast('🌀 Portail ouvert : ta prochaine pièce se pose n\'importe où !');
+      trayState.stuckKey = '';
+      refreshUI();
+      return;
+    case 'iceAge':
+      spend();
+      so.extraTurns = 2;
+      sfx.select();
+      toast('❄️ Ère glaciaire : après ton prochain coup, tu rejoues deux fois !');
+      refreshUI();
+      return;
+  }
+}
+
+// Détruit des cases une à une, avec effets (météore, incendie, flèche…).
+function destroyCells(list, icon, msg, step = 170) {
+  const so = S.solo, g = S.game, n = g.size;
+  so.busy = true;
+  S.sel = null;
+  S.ghostPos = null;
+  sfx.zap();
+  refreshUI();
+  list.forEach(([x, y, v], i) => setTimeout(() => {
+    if (S.game !== g) return;
+    g.board[y * n + x] = -1;
+    board.setBoard(g.board);
+    board.burst(x, y, v >= 0 ? v : 1, 14, 1.3);
+    board.floatText(x + 0.5, y, icon, null, { scale: 0.8, dur: 800 });
+    board.shake(1.1);
+    sfx.block(1);
+  }, i * step));
+  setTimeout(() => {
+    if (S.game !== g) return;
+    so.busy = false;
+    fixTurn(g);
+    toast(msg(list.length));
+    onGameUpdate();
+  }, list.length * step + 250);
+}
+
 // 💡 Montre un très bon coup (calculé par l'IA difficile).
 function soloHint() {
   const so = S.solo;
-  if (!so || so.charges.hint <= 0 || !isMyTurn()) return;
   const m = chooseMove(S.game, PLAYER, 'hard');
   if (!m) { toast('Aucun coup possible…', true); return; }
   so.charges.hint--;
+  so.q.usedPower = true;
   const p = PIECE_BY_ID[m.pieceId];
   const key = shapeKey(m.cells);
   search: for (const flip of [false, true]) {
@@ -2031,7 +2222,7 @@ function soloHint() {
       if (shapeKey(transform(p.cells, rot, flip)) === key) { S.sel = { pieceId: m.pieceId, rot, flip }; break search; }
     }
   }
-  S.ghostPos = { x: Math.min(...m.cells.map(q => q[0])), y: Math.min(...m.cells.map(q => q[1])) };
+  S.ghostPos = { x: Math.min(...m.cells.map(c => c[0])), y: Math.min(...m.cells.map(c => c[1])) };
   sfx.bonus();
   toast(`💡 Mamie conseille : ${p.name} ici !`);
   refreshUI();
@@ -2040,11 +2231,11 @@ function soloHint() {
 // ↩️ Revient juste avant ton dernier coup (et la réponse de l'adversaire).
 function soloUndo() {
   const so = S.solo;
-  if (!so || !so.undoSnap || so.charges.undo <= 0 || !isMyTurn()) return;
+  if (!so.undoSnap) return;
   clearTimeout(S.aiTimer);
   so.charges.undo--;
   S.game = so.undoSnap.g;
-  so.q = so.undoSnap.q;
+  so.q = { ...so.undoSnap.q, usedPower: true };
   so.undoSnap = null;
   so.armed = false;
   S.sel = null;
@@ -2061,13 +2252,13 @@ function soloUndo() {
   refreshUI();
 }
 
-// 🏓 Casse-brique : une balle traverse le plateau et casse jusqu'à 4 carrés adverses ou rochers.
+// 🏓 Casse-brique : une balle traverse le plateau et casse jusqu'à 4 carrés adverses ou obstacles.
 function soloBreaker() {
   const so = S.solo;
-  if (!so || so.charges.breaker <= 0 || !isMyTurn()) return;
   const g = S.game;
   const n = g.size;
   so.charges.breaker--;
+  so.q.usedPower = true;
   so.busy = true;
   so.undoSnap = null;
   S.sel = null;
@@ -2088,7 +2279,7 @@ function soloBreaker() {
   }, () => {
     so.busy = false;
     fixTurn(g);
-    toast(hits.length ? `🏓 ${plural(hits.length, 'carré')} cassé${hits.length > 1 ? 's' : ''} !` : '🏓 La balle n\'a rien touché…');
+    toast(hits.length ? `🏓 ${plural(hits.length, 'case')} cassée${hits.length > 1 ? 's' : ''} !` : '🏓 La balle n\'a rien touché…');
     onGameUpdate();
   });
 }
@@ -2101,11 +2292,11 @@ function soloScores() {
   return { me: soloScore(PLAYER), them, foes };
 }
 
-function scoreList(me, foes, earned, label) {
+function scoreList(me, foes, goldParts) {
   return `<ul class="score-parts">${me.parts.map(p => `<li><span>${p.label}</span><b>+${p.pts}</b></li>`).join('')}
     <li class="tot"><span>Toi</span><b>${me.total}</b></li>
     ${foes.map(x => `<li class="tot foe"><span>${dotHTML(x.c, true)} ${esc(x.name)}</span><b>${x.total}</b></li>`).join('')}
-    <li class="gold"><span>🪙 ${label}</span><b>+${earned}</b></li></ul>`;
+    ${goldParts.map(p => `<li class="gold"><span>🪙 ${p.label}</span><b>+${p.n}</b></li>`).join('')}</ul>`;
 }
 
 function soloResults() {
@@ -2115,23 +2306,14 @@ function soloResults() {
   const { me, them, foes } = soloScores();
   const who = esc(foeNames(e));
   if (so.setup.slept) run.perks.sleep = Math.max(0, (run.perks.sleep || 0) - 1);
-  const won = me.total > them.total;
-  const earned = goldReward(run, me.total, won);
-  run.coins += earned;
-  run.earned = (run.earned || 0) + earned;
-  if (won) {
-    run.wins++;
-    const wasBoss = e.boss;
-    if (wasBoss) run.lives++;
-    run.level++;
-    recordBest(run.level);
-    run.enemy = makeEnemy(run.level);
-    run.shop = rollShop(run, wasBoss);
-    run.openShop = true;
-    saveRun(run);
+  const res = settleFight(run, { me: me.total, them: them.total, nFoes: foes.length, questGold: so.q.gold });
+  const parts = scoreList(me, foes, res.goldParts);
+  const notes = res.notes.length ? `<p class="center notes">${res.notes.join('<br>')}</p>` : '';
+  saveRun(run);
+  if (res.won) {
     openModal(`<h2 class="winner-title">🏆 Victoire !</h2>
-      <p class="center">Tu bats <b>${who}</b>${foes.length === 1 ? ` (${plural(e.age, 'an')})` : ''}${wasBoss ? '<br>👑 Boss vaincu : +1 ❤️' : ''}</p>
-      ${scoreList(me, foes, earned, `Or gagné${run.perks.interest ? ' (avec la tirelire)' : ''}`)}
+      <p class="center">Tu bats <b>${who}</b>${foes.length === 1 ? ` (${plural(e.age, 'an')})` : ''}</p>${notes}
+      ${parts}
       <p class="center coins big">🪙 ${run.coins}</p>
       <button id="btn-reward" class="btn primary big">🛒 Aller à la boutique</button>`, { closable: false });
     $('#btn-reward').addEventListener('click', () => { sfx.select(); backToRogue(); showShop(); });
@@ -2139,9 +2321,7 @@ function soloResults() {
     confetti();
     return;
   }
-  const parts = scoreList(me, foes, earned, 'Lot de consolation');
-  if (me.total === them.total) {
-    saveRun(run);
+  if (res.tie) {
     openModal(`<h2 class="winner-title">🤝 Égalité !</h2>
       <p class="center">${me.total} partout contre <b>${esc(them.name)}</b>. Pas de vie perdue : on rejoue !</p>${parts}
       <div class="btn-row"><button id="btn-again" class="btn primary">🔄 Rejouer</button><button id="btn-map" class="btn secondary">🗺️ Aventure</button></div>`, { closable: false });
@@ -2149,22 +2329,23 @@ function soloResults() {
     $('#btn-map').addEventListener('click', () => { sfx.click(); backToRogue(); });
     return;
   }
-  soloLoss(`<b>${esc(them.name)}</b> te bat <b>${them.total}</b> à <b>${me.total}</b>.`, parts);
+  soloLoss(`<b>${esc(them.name)}</b> te bat <b>${them.total}</b> à <b>${me.total}</b>.`, notes + parts, res);
 }
 
 function soloForfeit() {
   clearTimeout(S.aiTimer);
   const so = S.solo;
   if (so.setup.slept) so.run.perks.sleep = Math.max(0, (so.run.perks.sleep || 0) - 1);
-  soloLoss(`Tu abandonnes face à <b>${esc(foeNames(so.run.enemy))}</b>.`, '');
+  const res = settleFight(so.run, { me: 0, them: 1, nFoes: so.foeColors.length, forfeit: true });
+  saveRun(so.run);
+  soloLoss(`Tu abandonnes face à <b>${esc(foeNames(so.run.enemy))}</b>.`, res.notes.length ? `<p class="center notes">${res.notes.join('<br>')}</p>` : '', res);
 }
 
-function soloLoss(text, parts) {
+function soloLoss(text, parts, res) {
   const run = S.solo.run;
-  run.lives--;
   sfx.victory(false);
   vibrate([200, 100, 300]);
-  if (run.lives <= 0) {
+  if (res.dead) {
     recordBest(run.level);
     clearRun();
     const best = bestLevel();
@@ -2175,9 +2356,8 @@ function soloLoss(text, parts) {
     $('#btn-map').addEventListener('click', () => { sfx.click(); S.solo = null; S.game = null; closeModal(); show('home'); });
     return;
   }
-  saveRun(run);
   openModal(`<h2 class="winner-title">💔 Défaite</h2>
-    <p class="center">${text}<br>Il te reste ${hearts(run.lives)}</p>${parts}
+    <p class="center">${text}<br>${res.lifeLost ? 'Il te reste' : 'Tu as toujours'} ${hearts(run.lives)}</p>${parts}
     <div class="btn-row"><button id="btn-again" class="btn primary">🔄 Revanche</button><button id="btn-map" class="btn secondary">🗺️ Aventure</button></div>`, { closable: false });
   $('#btn-again').addEventListener('click', () => { sfx.select(); startFight(); });
   $('#btn-map').addEventListener('click', () => { sfx.click(); backToRogue(); });
@@ -2204,9 +2384,12 @@ function offerHTML(o, i, anim) {
   if (o.type === 'piece') {
     const p = PIECE_BY_ID[o.id];
     const owned = run.deck.filter(id => id === o.id).length;
-    icon = `<span class="card-piece">${pieceSVG(p.cells, 0)}</span>`;
+    const pw = p.power ? POWERS[p.power] : null;
+    icon = `<span class="card-piece">${pieceSVG(p.cells, p.power === 'rainbow' ? 'gold' : 0)}${pw ? `<span class="pw">${pw.icon}</span>` : ''}</span>`;
     title = p.name;
-    desc = `Nouvelle pièce : ${plural(p.size, 'carré')} de plus à poser à chaque combat.`;
+    desc = pw ? `Pièce spéciale (${plural(p.size, 'carré')}) : ${pw.desc}.`
+      : p.id > 21 ? `Forme originale : ${plural(p.size, 'carré')} à poser à chaque combat.`
+        : `Nouvelle pièce : ${plural(p.size, 'carré')} de plus à poser à chaque combat.`;
     if (owned) extra = `<small class="own">Tu en as déjà ${owned}</small>`;
   } else {
     const k = PERKS[o.key];
@@ -2214,11 +2397,11 @@ function offerHTML(o, i, anim) {
     icon = `<span class="card-icon">${k.icon}</span>`;
     title = k.name;
     desc = k.desc;
-    if (n) extra = `<small class="own">Tu l'as déjà ×${n}</small>`;
+    if (n && k.kind !== 'instant') extra = `<small class="own">Tu l'as déjà ×${n}</small>`;
   }
   const can = !o.sold && run.coins >= price;
   return `<div class="rcard ${o.rarity}${o.sold ? ' sold' : ''}${anim ? '' : ' noanim'}" style="animation-delay:${0.05 + i * 0.1}s">
-    <span class="rar">${o.type === 'piece' ? 'Pièce' : RARITY[o.rarity].label}</span>${icon}<b>${title}</b><span class="desc">${desc}</span>${extra}
+    <span class="rar">${o.type === 'piece' ? (PIECE_BY_ID[o.id].power ? 'Pièce spéciale' : o.id > 21 ? 'Pièce originale' : 'Pièce') : RARITY[o.rarity].label}</span>${icon}<b>${title}</b><span class="desc">${desc}</span>${extra}
     <button class="buy" data-i="${i}"${can ? '' : ' disabled'}>${o.sold ? '✔ Acheté' : `🪙 ${price}`}</button></div>`;
 }
 
@@ -2235,13 +2418,13 @@ function showShop() {
 function renderShop(anim) {
   const run = S.rogue;
   const shop = run.shop;
-  const rp = rerollPrice(shop);
+  const rp = rerollPrice(shop, run);
   const e = run.enemy;
   openModal(`<div class="shop-head"><h2>🛒 Boutique</h2><span class="coins big">🪙 ${run.coins}</span></div>
-    <p class="hint">Prochain combat : ${(e.foes || [e]).map(x => x.avatar).join('')} <b>${esc(foeNames(e))}</b>${e.boss ? ' · 👑 BOSS' : ''} · ${plural(enemyDeckFor(run).length, 'pièce')}${(e.foes || [e]).length > 1 ? ' chacun' : ''}</p>
+    <p class="hint">Prochain combat : ${(e.foes || [e]).map(x => x.avatar).join('')} <b>${esc(foeNames(e))}</b>${e.boss ? ' · 👑 BOSS' : ''} · ${plural(enemyDeckFor(run).length, 'pièce')}${(e.foes || [e]).length > 1 ? ' chacun' : ''}${foeStarts(run) > 1 ? ` · 🚩 ${foeStarts(run)} départs` : ''}</p>
     <div class="shop-grid">${shop.offers.map((o, i) => offerHTML(o, i, anim)).join('')}</div>
     <div class="btn-row shop-actions">
-      <button id="shop-reroll" class="btn secondary"${run.coins < rp ? ' disabled' : ''}>🔄 Relancer · 🪙 ${rp}</button>
+      <button id="shop-reroll" class="btn secondary"${run.coins < rp ? ' disabled' : ''}>🔄 Relancer · ${rp ? `🪙 ${rp}` : 'gratuit'}</button>
       <button id="shop-close" class="btn primary">Continuer ➜</button>
     </div>`, { closable: false });
   $('#modal-body').onclick = ev => {
@@ -2282,23 +2465,15 @@ function renderShop(anim) {
 updateHomeRogue();
 
 // 🎒 Tes bonus, consultables pendant un combat.
-function perkListHTML(run, charges) {
-  const items = Object.entries(run.perks).filter(([, n]) => n > 0).map(([k, n]) => {
-    const p = PERKS[k];
-    const left = charges && charges[k] != null ? ` · <b>${charges[k]} restant${charges[k] > 1 ? 's' : ''}</b>` : '';
-    return `<div class="perk${p.kind === 'quest' ? ' quest' : ''}"><span class="pi">${p.icon}</span><span><b>${p.name}${n > 1 ? ` ×${n}` : ''}</b><small>${p.desc}${left}</small></span></div>`;
-  }).join('');
-  return items || '<p class="hint">Aucun bonus pour l\'instant. Passe à la boutique 🛒 entre deux combats !</p>';
-}
-
 function showBag() {
   const so = S.solo;
   if (!so) return;
   const run = so.run;
   const gold = run.gold.length ? `<h3>✨ Pièces en or (points ×2)</h3><div class="mini-tray rogue-deck">${miniPieces(run.gold, run.gold)}</div>` : '';
+  const gifts = so.setup.gifts.length ? `<h3>🎁 Offertes pour ce combat</h3><div class="mini-tray rogue-deck">${miniPieces(so.setup.gifts, run.gold)}</div>` : '';
   openModal(`<h2>🎒 Mes bonus</h2>
     <p class="hint">❤️ ${run.lives} · 🪙 ${run.coins} · Adversaire n°${run.enemy.level}</p>
-    <div class="perk-list">${perkListHTML(run, so.charges)}</div>${gold}
+    <div class="perk-list">${perkListHTML(run, so.charges)}</div>${gold}${gifts}
     <h3>🧩 Tes pièces pour ce combat</h3><div class="mini-tray rogue-deck">${miniPieces(so.setup.decks[PLAYER], run.gold)}</div>`);
   $('#modal-body').onclick = null;
 }

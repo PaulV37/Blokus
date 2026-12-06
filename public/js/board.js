@@ -89,6 +89,106 @@ export function drawTile(ctx, x, y, s, color, { ghost = false, invalid = false }
   }
 }
 
+// Bâtiment vu de dessus (mode aventure) : toit + façade, fusionné avec les cases voisines de la même pièce.
+// mask : 1 = même bâtiment en haut, 2 = à droite, 4 = en bas, 8 = à gauche. variant : 0-3 (cheminée…).
+// Les adversaires (couleurs avec liseré) ont des tours sombres crénelées aux fenêtres lumineuses.
+export function drawBuilding(ctx, x, y, s, color, mask = 0, variant = 0) {
+  const col = COLORS[color];
+  const dark = !!col.rim;
+  const up = mask & 1, right = mask & 2, down = mask & 4, left = mask & 8;
+  const m = s * 0.07;
+  const x0 = x + (left ? 0 : m), x1 = x + s - (right ? 0 : m);
+  const y0 = y + (up ? 0 : m), y1 = y + s - (down ? 0 : m * 0.5);
+  const wall = down ? 0 : s * 0.26;
+  ctx.save();
+  // Ombre portée sur l'herbe.
+  ctx.fillStyle = 'rgba(0,0,0,0.28)';
+  ctx.fillRect(x0 + s * 0.09, y0 + s * 0.09, x1 - x0, y1 - y0);
+  // Façade (mur de devant).
+  if (wall) {
+    const wg = ctx.createLinearGradient(0, y1 - wall, 0, y1);
+    wg.addColorStop(0, dark ? '#17131f' : col.dark);
+    wg.addColorStop(1, dark ? '#0b0910' : shade(col.dark, -0.25));
+    ctx.fillStyle = wg;
+    ctx.fillRect(x0, y1 - wall, x1 - x0, wall);
+    // Fenêtres (et une porte de temps en temps).
+    const win = dark ? col.rim : '#ffe7a0';
+    ctx.fillStyle = win;
+    if (dark) { ctx.shadowColor = col.rim; ctx.shadowBlur = s * 0.25; }
+    const wy = y1 - wall + wall * 0.3, wh = wall * 0.42, ww = s * 0.14;
+    if (variant === 1 && !dark) {
+      ctx.fillStyle = '#6b4423';
+      ctx.fillRect(x + s * 0.42, y1 - wall * 0.78, s * 0.16, wall * 0.78);
+    } else {
+      ctx.fillRect(x + s * 0.2, wy, ww, wh);
+      ctx.fillRect(x + s * 0.66, wy, ww, wh);
+    }
+    ctx.shadowBlur = 0;
+  }
+  // Toit.
+  const ry1 = y1 - wall;
+  const rg = ctx.createLinearGradient(x0, y0, x1, ry1);
+  rg.addColorStop(0, col.light); rg.addColorStop(0.5, col.hex); rg.addColorStop(1, col.dark);
+  ctx.fillStyle = rg;
+  ctx.fillRect(x0, y0, x1 - x0, ry1 - y0);
+  ctx.beginPath(); ctx.rect(x0, y0, x1 - x0, ry1 - y0); ctx.clip();
+  if (dark) {
+    // Dalles de pierre sombre.
+    ctx.strokeStyle = 'rgba(255,255,255,0.07)'; ctx.lineWidth = Math.max(1, s * 0.025);
+    ctx.beginPath();
+    for (let k = 1; k < 3; k++) { ctx.moveTo(x, y + (s * k) / 3); ctx.lineTo(x + s, y + (s * k) / 3); }
+    ctx.moveTo(x + s / 2, y); ctx.lineTo(x + s / 2, y + s / 3); ctx.moveTo(x + s / 4, y + s / 3); ctx.lineTo(x + s / 4, y + (2 * s) / 3);
+    ctx.stroke();
+  } else {
+    // Tuiles du toit.
+    ctx.strokeStyle = 'rgba(0,0,0,0.16)'; ctx.lineWidth = Math.max(1, s * 0.03);
+    ctx.beginPath();
+    for (let k = 1; k < 6; k++) { ctx.moveTo(x, y + (s * k) / 6); ctx.lineTo(x + s, y + (s * k) / 6); }
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,0.22)';
+    ctx.fillRect(x0, y0, x1 - x0, Math.max(1, s * 0.05));
+  }
+  ctx.restore();
+  ctx.save();
+  // Bords du toit (seulement là où le bâtiment s'arrête).
+  ctx.strokeStyle = dark ? col.rim : 'rgba(0,0,0,0.35)';
+  ctx.lineWidth = Math.max(1, s * (dark ? 0.05 : 0.035));
+  if (dark) { ctx.shadowColor = col.rim; ctx.shadowBlur = s * 0.15; }
+  ctx.beginPath();
+  if (!up) { ctx.moveTo(x0, y0); ctx.lineTo(x1, y0); }
+  if (!right) { ctx.moveTo(x1, y0); ctx.lineTo(x1, ry1); }
+  if (!left) { ctx.moveTo(x0, y0); ctx.lineTo(x0, ry1); }
+  if (!down) { ctx.moveTo(x0, ry1); ctx.lineTo(x1, ry1); }
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+  // Créneaux des tours adverses.
+  if (dark && !up) {
+    ctx.fillStyle = '#0b0910';
+    const cw = (x1 - x0) / 5;
+    for (let k = 0; k < 5; k += 2) ctx.fillRect(x0 + k * cw, y0 - s * 0.07, cw, s * 0.08);
+  }
+  // Cheminée (maisons) ou flamme (tours).
+  if (variant === 0 && !up) {
+    if (dark) {
+      ctx.fillStyle = col.rim; ctx.shadowColor = col.rim; ctx.shadowBlur = s * 0.3;
+      ctx.beginPath(); ctx.arc(x + s * 0.5, y0 + s * 0.28, s * 0.06, 0, Math.PI * 2); ctx.fill();
+    } else {
+      ctx.fillStyle = '#7a4a2e';
+      ctx.fillRect(x + s * 0.64, y0 + s * 0.1, s * 0.13, s * 0.2);
+      ctx.fillStyle = '#3d2417';
+      ctx.fillRect(x + s * 0.64, y0 + s * 0.1, s * 0.13, s * 0.04);
+    }
+  }
+  ctx.restore();
+}
+
+// Éclaircit (+) ou assombrit (-) une couleur #rrggbb.
+function shade(hex, k) {
+  const n = parseInt(hex.slice(1), 16);
+  const f = v => Math.max(0, Math.min(255, Math.round(k < 0 ? v * (1 + k) : v + (255 - v) * k)));
+  return `rgb(${f(n >> 16)}, ${f((n >> 8) & 255)}, ${f(n & 255)})`;
+}
+
 // Petit générateur pseudo-aléatoire reproductible (le décor ne bouge pas d'un rendu à l'autre).
 function seeded(seed) {
   let t = seed >>> 0;
@@ -358,14 +458,16 @@ export class BoardView {
   }
 
   sprite(color, opts = {}) {
-    const key = color + (opts.ghost ? 'g' : '') + (opts.invalid ? 'i' : '') + (opts.dim ? 'd' : '');
+    const building = this.decor && !opts.ghost && !opts.invalid;
+    const key = color + (opts.ghost ? 'g' : '') + (opts.invalid ? 'i' : '') + (opts.dim ? 'd' : '') + (building ? `b${opts.mask || 0}v${opts.variant || 0}` : '');
     if (!this.sprites[key]) {
       const pad = Math.ceil(this.cell * 0.3);
       const s = Math.ceil(this.cell) + pad * 2;
       const cv = document.createElement('canvas');
       cv.width = cv.height = s;
       const sctx = cv.getContext('2d');
-      drawTile(sctx, pad, pad, this.cell, color, opts);
+      if (building) drawBuilding(sctx, pad, pad, this.cell, color, opts.mask || 0, opts.variant || 0);
+      else drawTile(sctx, pad, pad, this.cell, color, opts);
       if (opts.dim) {
         // Désature et assombrit la tuile (fonctionne sur tous les navigateurs).
         const img = sctx.getImageData(0, 0, s, s);
@@ -450,41 +552,56 @@ export class BoardView {
     }[biome] || { frame: ['#3d6b2a', '#24451a'], grass: [96, 48, 40], flowers: true };
     const rand = seeded(N * 7919 + biome.length);
 
-    // Cadre : haie de buissons.
+    // Cadre : chemin de terre battue et clôture en bois (le plateau est un terrain à bâtir).
     const g = ctx.createLinearGradient(0, 0, W, W);
-    g.addColorStop(0, PAL.frame[0]); g.addColorStop(1, PAL.frame[1]);
+    g.addColorStop(0, '#a5845a'); g.addColorStop(1, '#6f5333');
     roundRect(ctx, 0, 0, W, W, f * 1.4);
     ctx.fillStyle = g; ctx.fill();
     ctx.save();
     roundRect(ctx, 0, 0, W, W, f * 1.4); ctx.clip();
-    for (let k = 0; k < 4 * 26; k++) {
-      const side = k % 4, t = (Math.floor(k / 4) + rand()) / 26;
-      const x = side === 0 ? t * W : side === 1 ? W - f * 0.4 : side === 2 ? t * W : f * 0.4;
-      const y = side === 0 ? f * 0.4 : side === 1 ? t * W : side === 2 ? W - f * 0.4 : t * W;
-      ctx.fillStyle = `hsl(${PAL.grass[0] + rand() * 20 - 10}, ${PAL.grass[1]}%, ${PAL.grass[2] - 10 + rand() * 12}%)`;
-      ctx.beginPath(); ctx.arc(x, y, f * (0.7 + rand() * 0.5), 0, Math.PI * 2); ctx.fill();
+    for (let k = 0; k < 420; k++) { // gravillons
+      ctx.fillStyle = rand() < 0.5 ? 'rgba(255,240,210,0.25)' : 'rgba(60,40,20,0.25)';
+      const side = k % 4, t = rand() * W, d = rand() * f;
+      const x = side === 0 ? t : side === 1 ? W - d : side === 2 ? t : d;
+      const y = side === 0 ? d : side === 1 ? t : side === 2 ? W - d : t;
+      ctx.fillRect(x, y, f * 0.08, f * 0.08);
     }
     ctx.restore();
+    // Clôture : deux lisses et des piquets.
+    const fi = f * 0.5;
+    ctx.strokeStyle = '#7a4c25'; ctx.lineWidth = Math.max(1, f * 0.16);
+    roundRect(ctx, fi, fi, W - 2 * fi, W - 2 * fi, f * 0.6); ctx.stroke();
+    ctx.strokeStyle = '#a0683a'; ctx.lineWidth = Math.max(1, f * 0.07);
+    roundRect(ctx, fi - f * 0.06, fi - f * 0.06, W - 2 * fi + f * 0.12, W - 2 * fi + f * 0.12, f * 0.6); ctx.stroke();
+    const post = (x, y) => {
+      ctx.fillStyle = '#5a3418'; ctx.fillRect(x - f * 0.17, y - f * 0.17, f * 0.34, f * 0.34);
+      ctx.fillStyle = '#c08a55'; ctx.fillRect(x - f * 0.17, y - f * 0.17, f * 0.34, f * 0.09);
+    };
+    for (let k = 0; k <= N; k += N > 12 ? 2 : 1) {
+      const t = f + k * c;
+      post(t, fi); post(t, W - fi); post(fi, t); post(W - fi, t);
+    }
 
     // Herbe.
-    const water = new Set(this.rocks.filter(i => this.board[i] === -4));
+    const water = new Set([...this.rocks.filter(i => this.board[i] === -4), ...(this.decor.water || [])]);
     const bridges = new Set(this.decor.bridges || []);
     ctx.save();
     ctx.beginPath(); ctx.rect(f, f, N * c, N * c); ctx.clip();
     for (let y = 0; y < N; y++) {
       for (let x = 0; x < N; x++) {
         const px = f + x * c, py = f + y * c;
-        const l = PAL.grass[2] + (rand() - 0.5) * 5 + ((x + y) % 2 ? 1.2 : -1.2);
+        // Pelouse tondue en bandes.
+        const l = PAL.grass[2] + 4 + (rand() - 0.5) * 3 + (x % 2 ? 1.8 : -1.8);
         ctx.fillStyle = `hsl(${PAL.grass[0] + (rand() - 0.5) * 8}, ${PAL.grass[1]}%, ${l}%)`;
         ctx.fillRect(px, py, c + 0.5, c + 0.5);
         // Brins d'herbe et fleurs.
-        if (rand() < 0.35) {
+        if (rand() < 0.2) {
           ctx.strokeStyle = `hsla(${PAL.grass[0] + 10}, ${PAL.grass[1] + 10}%, ${l + 12}%, 0.7)`;
           ctx.lineWidth = Math.max(1, c * 0.03);
           const bx = px + c * (0.2 + rand() * 0.6), by = py + c * (0.35 + rand() * 0.5);
           for (const d of [-0.08, 0, 0.08]) { ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(bx + d * c, by - c * 0.16); ctx.stroke(); }
         }
-        if (PAL.flowers && rand() < 0.08) {
+        if (PAL.flowers && rand() < 0.04) {
           ctx.fillStyle = ['#fff6d5', '#ffd1e8', '#ffe066', '#c9b8ff'][Math.floor(rand() * 4)];
           ctx.beginPath(); ctx.arc(px + c * (0.2 + rand() * 0.6), py + c * (0.2 + rand() * 0.6), c * 0.06, 0, Math.PI * 2); ctx.fill();
         }
@@ -544,6 +661,7 @@ export class BoardView {
       ctx.moveTo(f, f + k * c); ctx.lineTo(f + N * c, f + k * c);
     }
     ctx.stroke();
+    this.renderMarks(ctx, f, c);
     ctx.restore();
     // Arbres et rochers (par-dessus, avec leur ombre).
     for (const i of this.rocks) {
@@ -551,6 +669,55 @@ export class BoardView {
       if (v === -2) drawRock(ctx, px, py, c, i);
       else if (v === -3) drawTree(ctx, px, py, c, i, biome);
     }
+  }
+
+  // Repères du mode aventure : centre du plateau (toujours), zone centrale, case du coffre, drapeau.
+  renderMarks(ctx, f, c) {
+    const marks = (this.decor && this.decor.marks) || {};
+    const a = Math.floor((N - 1) / 2), b = Math.ceil((N - 1) / 2);
+    const cx = f + ((a + b + 1) / 2) * c, cy = cx;
+    ctx.save();
+    if (marks.centerZone) {
+      const m = (N - 1) / 2, rr = N / 6;
+      const cells = [];
+      for (let k = 0; k < N; k++) if (Math.abs(k - m) < rr) cells.push(k);
+      const z0 = f + cells[0] * c, z1 = f + (cells[cells.length - 1] + 1) * c;
+      ctx.fillStyle = 'rgba(255, 213, 74, 0.13)';
+      ctx.fillRect(z0, z0, z1 - z0, z1 - z0);
+      ctx.setLineDash([c * 0.25, c * 0.15]);
+      ctx.strokeStyle = 'rgba(255, 213, 74, 0.8)'; ctx.lineWidth = Math.max(1.5, c * 0.06);
+      ctx.strokeRect(z0, z0, z1 - z0, z1 - z0);
+      ctx.setLineDash([]);
+    }
+    // Cible au centre exact du plateau.
+    const strong = !!marks.centerQuest;
+    if (strong) {
+      ctx.fillStyle = 'rgba(255, 80, 80, 0.18)';
+      ctx.fillRect(f + a * c, f + a * c, (b - a + 1) * c, (b - a + 1) * c);
+    }
+    // Les anneaux restent dans la (ou les) case(s) du centre.
+    const span = (b - a + 1) / 2;
+    const rings = (strong ? [0.9, 0.6, 0.3] : [0.65, 0.32]).map(k => k * span);
+    rings.forEach((rr, k) => {
+      ctx.strokeStyle = strong ? (k % 2 ? 'rgba(255,255,255,0.85)' : 'rgba(255, 70, 70, 0.9)') : 'rgba(255,255,255,0.3)';
+      ctx.lineWidth = Math.max(1.5, c * (strong ? 0.09 : 0.05));
+      ctx.beginPath(); ctx.arc(cx, cy, c * rr, 0, Math.PI * 2); ctx.stroke();
+    });
+    ctx.fillStyle = strong ? '#ff4646' : 'rgba(255,255,255,0.35)';
+    ctx.beginPath(); ctx.arc(cx, cy, c * 0.07 * span, 0, Math.PI * 2); ctx.fill();
+    // Coffre et drapeau.
+    ctx.font = `${c * 0.72}px "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    for (const [key, icon] of [['chest', '💰'], ['flag', '🚩']]) {
+      const p = marks[key];
+      if (!p) continue;
+      const px = f + (p[0] + 0.5) * c, py = f + (p[1] + 0.5) * c;
+      ctx.fillStyle = 'rgba(255, 213, 74, 0.35)';
+      ctx.beginPath(); ctx.arc(px, py, c * 0.48, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#000';
+      ctx.fillText(icon, px, py + c * 0.04);
+    }
+    ctx.restore();
   }
 
   draw(now) {
@@ -585,10 +752,17 @@ export class BoardView {
     }
 
     // Pièces posées.
+    const same = (j, v) => this.board[j] === v && !this.hidden.has(j);
     for (let i = 0; i < N * N; i++) {
       const v = this.board[i];
       if (v < 0 || this.hidden.has(i)) continue;
-      this.drawSprite(ctx, v, f + (i % N) * c, f + Math.floor(i / N) * c, this.outColors && this.outColors.has(v) ? { dim: true } : {});
+      const opts = this.outColors && this.outColors.has(v) ? { dim: true } : {};
+      if (this.decor) {
+        const x = i % N, y = Math.floor(i / N);
+        opts.mask = (y > 0 && same(i - N, v) ? 1 : 0) | (x < N - 1 && same(i + 1, v) ? 2 : 0) | (y < N - 1 && same(i + N, v) ? 4 : 0) | (x > 0 && same(i - 1, v) ? 8 : 0);
+        opts.variant = (i * 7 + 3) % 4;
+      }
+      this.drawSprite(ctx, v, f + (i % N) * c, f + Math.floor(i / N) * c, opts);
     }
 
     // Halo du dernier coup.
@@ -901,4 +1075,82 @@ export class BoardView {
     ctx.fillText(text, x + w / 2, y + h / 2 + c * 0.02);
     ctx.restore();
   }
+}
+
+// ----------------------------------------------------------------------
+// Paysage autour du plateau (mode aventure) : prairie, arbres, rochers… selon le biome.
+// ----------------------------------------------------------------------
+export function paintScenery(canvas, biome = 'plain', seed = 1) {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const W = Math.round(window.innerWidth * dpr), H = Math.round(window.innerHeight * dpr);
+  canvas.width = W; canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  const rand = seeded(seed * 977 + biome.length * 13);
+  const PAL = {
+    plain: ['#6fae46', '#3f7a2c', 95],
+    forest: ['#2f6b34', '#163d1e', 125],
+    river: ['#4f9a48', '#2b5f2d', 105],
+    mountain: ['#7d8f6a', '#3f4a3b', 90],
+  }[biome] || ['#6fae46', '#3f7a2c', 95];
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, PAL[0]); g.addColorStop(1, PAL[1]);
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  const u = Math.max(28, Math.min(W, H) / 11); // taille d'un « arbre »
+  // Montagnes au loin.
+  if (biome === 'mountain') {
+    for (let k = 0; k < 7; k++) {
+      const x = (k / 6) * W + (rand() - 0.5) * u * 2, h = u * (2.5 + rand() * 2.5);
+      ctx.fillStyle = `hsl(220, 8%, ${32 + rand() * 12}%)`;
+      ctx.beginPath(); ctx.moveTo(x - h * 1.1, h * 1.2); ctx.lineTo(x, 0 - u * 0.2 + rand() * u); ctx.lineTo(x + h * 1.1, h * 1.2); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.85)';
+      ctx.beginPath(); ctx.moveTo(x - h * 0.25, h * 0.3); ctx.lineTo(x, 0 - u * 0.2); ctx.lineTo(x + h * 0.25, h * 0.3); ctx.closePath(); ctx.fill();
+    }
+  }
+  // Champs (plaine) : bandes de blé.
+  if (biome === 'plain') {
+    for (let k = 0; k < 5; k++) {
+      const x = rand() * W, y = rand() * H, w = u * (3 + rand() * 4), h = u * (2 + rand() * 3);
+      ctx.save(); ctx.translate(x, y); ctx.rotate((rand() - 0.5) * 0.5);
+      ctx.fillStyle = rand() < 0.5 ? '#d9c45a' : '#b8d45a';
+      ctx.globalAlpha = 0.55; ctx.fillRect(-w / 2, -h / 2, w, h);
+      ctx.strokeStyle = 'rgba(120, 90, 20, 0.35)'; ctx.lineWidth = Math.max(1, u * 0.05);
+      for (let l = -w / 2; l < w / 2; l += u * 0.3) { ctx.beginPath(); ctx.moveTo(l, -h / 2); ctx.lineTo(l, h / 2); ctx.stroke(); }
+      ctx.restore();
+    }
+  }
+  // Rivière qui traverse le paysage.
+  if (biome === 'river') {
+    ctx.strokeStyle = '#3d9bd6'; ctx.lineWidth = u * 1.2; ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-u, H * (0.15 + rand() * 0.2));
+    ctx.bezierCurveTo(W * 0.3, H * (0.1 + rand() * 0.5), W * 0.7, H * (0.5 + rand() * 0.4), W + u, H * (0.7 + rand() * 0.2));
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,255,255,0.25)'; ctx.lineWidth = u * 0.12; ctx.setLineDash([u * 0.5, u * 0.7]);
+    ctx.stroke(); ctx.setLineDash([]);
+  }
+  // Herbe, fleurs.
+  for (let k = 0; k < (W * H) / (u * u) * 6; k++) {
+    const x = rand() * W, y = rand() * H;
+    if (rand() < 0.85) {
+      ctx.strokeStyle = `hsla(${PAL[2] + rand() * 20 - 10}, 45%, ${30 + rand() * 25}%, 0.55)`;
+      ctx.lineWidth = Math.max(1, u * 0.04);
+      for (const d of [-0.12, 0, 0.12]) { ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + d * u, y - u * 0.25); ctx.stroke(); }
+    } else if (biome !== 'forest') {
+      ctx.fillStyle = ['#fff6d5', '#ffd1e8', '#ffe066', '#c9b8ff'][Math.floor(rand() * 4)];
+      ctx.beginPath(); ctx.arc(x, y, u * 0.07, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+  // Arbres et rochers, des plus lointains (en haut) aux plus proches.
+  const n = { plain: 26, forest: 90, river: 40, mountain: 30 }[biome] || 30;
+  const items = [];
+  for (let k = 0; k < n; k++) items.push({ x: rand() * W, y: rand() * H, s: u * (0.9 + rand() * 0.9), rock: rand() < (biome === 'mountain' ? 0.45 : 0.12), i: k });
+  items.sort((p, q) => p.y - q.y);
+  for (const it of items) {
+    if (it.rock) drawRock(ctx, it.x - it.s / 2, it.y - it.s / 2, it.s * 0.8, it.i);
+    else drawTree(ctx, it.x - it.s / 2, it.y - it.s, it.s * 1.2, it.i, biome);
+  }
+  // Assombrit un peu le centre et les bords pour que le jeu reste lisible.
+  const v = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.2, W / 2, H / 2, Math.max(W, H) * 0.75);
+  v.addColorStop(0, 'rgba(10, 14, 30, 0.15)'); v.addColorStop(1, 'rgba(10, 14, 30, 0.55)');
+  ctx.fillStyle = v; ctx.fillRect(0, 0, W, H);
 }
