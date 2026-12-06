@@ -47,6 +47,11 @@
         <button id="btn-local" class="btn ghost big">
           <span class="ico">📱</span> Jouer sur cet appareil
         </button>
+
+        <button id="btn-rogue" class="btn rogue big">
+          <span class="ico">⚔️</span> <span id="rogue-label">Aventure solo</span>
+        </button>
+        <p id="rogue-best" class="hint center"></p>
       </div>
 
       <button id="btn-rules" class="link-btn">📖 Règles du jeu</button>
@@ -89,6 +94,18 @@
       </div>
     </section>
 
+    <!-- AVENTURE SOLO -->
+    <section id="screen-rogue" class="screen">
+      <div class="card lobby-card rogue-card">
+        <header class="lobby-head">
+          <button id="btn-rogue-back" class="icon-btn" aria-label="Retour">←</button>
+          <h2>Aventure solo</h2>
+          <span id="rogue-lives" class="rogue-lives"></span>
+        </header>
+        <div id="rogue-body"></div>
+      </div>
+    </section>
+
     <!-- PARTIE -->
     <section id="screen-game" class="screen">
       <div class="game">
@@ -104,6 +121,7 @@
         </div>
 
         <aside class="side">
+          <div id="solo-bar" class="solo-bar" hidden></div>
           <div id="status" class="status"></div>
           <div class="controls">
             <button id="btn-rot-l" class="ctrl" title="Tourner à gauche (Q)">⟲</button>
@@ -141,6 +159,15 @@
       <li><b>Score :</b> −1 par carré non posé. +15 si tu poses tes 21 pièces, +20 si le carré seul est posé en dernier.</li>
       <li><b>À 2 joueurs :</b> au choix, duel bleu contre rouge depuis des coins opposés avec deux jeux de pièces chacun (42 pièces ; le bonus s'obtient en posant les 42), ou chacun joue deux couleurs (bleu + rouge contre jaune + vert, scores additionnés).</li>
       <li><b>À 3 joueurs :</b> bleu, jaune et rouge s'affrontent, le vert n'est pas joué.</li>
+    </ul>
+    <h3>Aventure solo</h3>
+    <ul class="rules">
+      <li>Affronte des adversaires de plus en plus forts (seul contre un, puis contre plusieurs). L'adversaire n°12 a 12 ans, le n°80 en a 80… et ça ne s'arrête jamais.</li>
+      <li>Le plateau commence en 8×8 et grandit jusqu'à 20×20. Les adversaires gagnent des pièces, jouent mieux et ont parfois des traits spéciaux (⚡ rapide, 🪨 rochers, 🧱 bâtisseur, 🧠 génie, 🌀 ubiquité). Tous les 10 niveaux : un 👑 boss.</li>
+      <li><b>Victoire :</b> avoir plus de carrés sur le plateau que l'adversaire. Tu pars avec moins de pièces que lui : à toi de mieux jouer !</li>
+      <li><b>Plusieurs adversaires :</b> à partir du n°10 ils sont 2 contre toi, et 3 à partir du n°30 (tous en noir et violet). Pour gagner, il faut battre le meilleur d'entre eux. Le plateau devient un vrai décor : plaine, forêt, montagne ou rivière, avec des arbres 🌲, des rochers 🪨 et de l'eau 🌊 infranchissables (sauf sur les ponts).</li>
+      <li><b>Or 🪙 :</b> tes points deviennent de l'or quand tu gagnes (bien moins si tu perds), et les prix montent au fil de l'aventure. Dépense-le à la 🛒 boutique : nouvelles pièces, pouvoirs (💡 indice, ↩️ annulation, ⏩ double tour, 🏓 casse-brique…) et quêtes passives (🧭 explorateur, 🎯 plein centre, 🔥 combo, 🤜 bagarreur). Plus c'est rare, plus c'est cher.</li>
+      <li><b>Défaite :</b> −1 ❤️ et tu peux retenter. Sans vie, l'aventure s'arrête. Ta progression est sauvegardée sur l'appareil.</li>
     </ul>
     <h3>Commandes</h3>
     <ul class="rules">

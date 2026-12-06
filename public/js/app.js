@@ -1,7 +1,16 @@
-import { BOARD_SIZE as N, COLORS, PIECES, PIECE_BY_ID, transform, shapeKey } from './shared/pieces.js';
+import { BOARD_SIZE, COLORS, PIECES, PIECE_BY_ID, transform, shapeKey } from './shared/pieces.js';
 import {
   createGame, validateMove, applyMove, canPlace, getAnchors, generateMoves, seatColors, gameSeatColors, colorScore,
+  sizeOf, hasAnyMove, advanceTurn,
 } from './shared/game.js';
+import {
+  PLAYER, ENEMY, TRAITS, BIOMES, foeNames, enemyDecksFor, PERKS, RARITY, TIER_LABEL, QUESTS, CONTACT_GOAL, COMBO_GOAL, makeEnemy, rollShop, rerollPrice,
+  priceOf, applyOffer, newRun, loadRun, saveRun, clearRun, bestLevel, recordBest, fightSetup, fightScore, goldReward,
+  questProgress, centerCells, questCorners, breakerPath, enemyDeckFor, maxStack,
+} from './rogue.js';
+
+// Taille du plateau de la partie en cours (20 en classique, plus petit en aventure).
+let N = BOARD_SIZE;
 import { chooseMove, AI_LEVELS, pickAiName } from './shared/ai.js';
 import * as sfx from './audio.js';
 import { BoardView, drawTile } from './board.js';
@@ -61,6 +70,8 @@ function show(screen) {
   S.screen = screen;
   document.querySelectorAll('.screen').forEach(el => el.classList.toggle('active', el.id === 'screen-' + screen));
   document.body.classList.toggle('in-game', screen === 'game');
+  if (screen === 'home') updateHomeRogue();
+  if (screen !== 'game' && typeof setDarkFoes === 'function') setDarkFoes(false);
   if (screen === 'game') requestAnimationFrame(fitBoard);
 }
 
@@ -116,14 +127,33 @@ function pieceSVG(cells, color) {
 }
 
 // Dégradés partagés par toutes les vignettes.
-(function injectDefs() {
-  const defs = COLORS.map(c => `<linearGradient id="pg${c.id}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${c.light}"/><stop offset=".45" stop-color="${c.hex}"/><stop offset="1" stop-color="${c.dark}"/></linearGradient>`).join('');
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('width', '0'); svg.setAttribute('height', '0');
-  svg.style.position = 'absolute';
-  svg.innerHTML = `<defs>${defs}</defs>`;
-  document.body.prepend(svg);
-})();
+const DEFS_SVG = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+DEFS_SVG.setAttribute('width', '0'); DEFS_SVG.setAttribute('height', '0');
+DEFS_SVG.style.position = 'absolute';
+document.body.prepend(DEFS_SVG);
+function renderDefs() {
+  const defs = COLORS.map(c => `<linearGradient id="pg${c.id}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${c.light}"/><stop offset=".45" stop-color="${c.hex}"/><stop offset="1" stop-color="${c.dark}"/></linearGradient>`).join('')
+    + '<linearGradient id="pggold" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffe680"/><stop offset=".45" stop-color="#f5b800"/><stop offset="1" stop-color="#a86b00"/></linearGradient>';
+  DEFS_SVG.innerHTML = `<defs>${defs}</defs>`;
+}
+renderDefs();
+
+// Couleurs « badass » des adversaires de l'aventure : noir et violets sombres, avec un liseré lumineux.
+const CLASSIC_COLORS = COLORS.map(c => ({ ...c, rim: undefined }));
+const DARK_COLORS = {
+  2: { name: 'Noir', hex: '#2b2735', light: '#6c6585', dark: '#0a090e', rim: '#b48cff' },
+  1: { name: 'Violet nuit', hex: '#4c1d7a', light: '#9b62d8', dark: '#1d0733', rim: '#d0a4ff' },
+  3: { name: 'Prune', hex: '#5c1240', light: '#a8457f', dark: '#22041a', rim: '#ff7ac8' },
+};
+function setDarkFoes(on) {
+  if (!!S.darkFoes === on) return;
+  S.darkFoes = on;
+  for (const c of [1, 2, 3]) Object.assign(COLORS[c], on ? DARK_COLORS[c] : CLASSIC_COLORS[c]);
+  renderDefs();
+  board.sprites = {};
+  board.bg = null;
+  board.invalidate();
+}
 
 // ======================================================================
 // Accueil
@@ -374,6 +404,8 @@ $('#btn-share').addEventListener('click', async () => {
 // Partie locale
 // ======================================================================
 function startLocal() {
+  S.solo = null;
+  setDarkFoes(false);
   const n = S.local.numPlayers;
   S.seats = S.local.seats.slice(0, n).map((s, i) => ({
     type: s.type,
@@ -391,8 +423,27 @@ function startLocal() {
 function localApply(g, move) {
   const snap = botSnapshot(g);
   const mover = g.turn;
+  const solo = S.solo && mover === PLAYER;
+  if (solo) S.solo.undoSnap = { g: structuredClone(g), q: structuredClone(S.solo.q) };
   applyMove(g, move);
+  let fx = null;
+  if (solo) {
+    fx = soloQuests(g, move);
+    const armed = S.solo.armed;
+    if ((armed || fx.again) && !g.finished) {
+      S.solo.armed = false;
+      if (g.remaining[PLAYER].length && hasAnyMove(g, PLAYER)) {
+        if (armed) S.solo.charges.double--;
+        g.out[PLAYER] = false;
+        g.turn = PLAYER;
+        g.turnStart = Date.now();
+        fx.msgs.push(armed ? '⏩ Double tour !' : '🔥 COMBO ! Tu rejoues !');
+      }
+    }
+    fixTurn(g);
+  }
   onGameUpdate();
+  if (fx) playQuestFx(fx);
   const later = Math.max(0, S.animUntil - performance.now());
   for (const r of pickBotEmotes(botReactions(g, snap, mover), seat => S.seats[seat] && S.seats[seat].type === 'ai', S.botLast)) {
     setTimeout(() => { if (S.game === g && S.screen === 'game') showEmote(r.seat, r.e); }, later + r.delay);
@@ -446,6 +497,11 @@ function enterGame(fresh) {
   S.lastTurnSeat = null;
   S.gameId = S.game.id;
   S.seenHistory = fresh ? 0 : S.game.history.length;
+  N = sizeOf(S.game);
+  board.setLayout(N, S.game.starts
+    ? S.game.colorsInPlay.flatMap(c => S.game.starts[c].map(([x, y]) => ({ c, x, y })))
+    : null);
+  board.setDecor(S.game.decor || null);
   board.setColorsInPlay(S.game.colorsInPlay);
   board.setBoard(S.game.board);
   board.setLastMove(null);
@@ -454,6 +510,7 @@ function enterGame(fresh) {
   hover.last = '';
   trayState.color = null;
   $('#emotes').hidden = S.mode !== 'online' || S.mySeat < 0;
+  $('#solo-bar').hidden = !S.solo;
   show('game');
   if (fresh) announceColors();
   if (S.pointerType !== 'mouse' && !sessionStorage.getItem('blokus.hintOpp')) {
@@ -465,6 +522,7 @@ function enterGame(fresh) {
 
 // Dit à chacun quelle(s) couleur(s) le tirage au sort lui a donné.
 function announceColors() {
+  if (S.solo) return;
   const cols = gameSeatColors(S.game);
   let seat = S.mode === 'online' ? S.mySeat : -1;
   if (S.mode === 'local') {
@@ -488,7 +546,7 @@ function controllable(color) {
 }
 
 function isMyTurn() {
-  return S.game && !S.game.finished && controllable(S.game.turn) && !S.pending;
+  return S.game && !S.game.finished && controllable(S.game.turn) && !S.pending && !(S.solo && S.solo.busy);
 }
 
 // Couleur affichée dans la réserve de pièces.
@@ -506,6 +564,7 @@ function trayColor() {
 }
 
 function seatScore(seat) {
+  if (S.solo) return soloScore(gameSeatColors(S.game)[seat][0]).total;
   return gameSeatColors(S.game)[seat].reduce((s, c) => s + colorScore(S.game, c), 0);
 }
 
@@ -604,7 +663,8 @@ function renderTray() {
     const p = PIECE_BY_ID[id];
     const cells = S.sel && S.sel.pieceId === id ? selCells() : p.cells;
     const n = counts[id] || 0;
-    const html = pieceSVG(cells, color) + `<span class="pts">+${p.size}</span>` + (n > 1 ? `<span class="count">×${n}</span>` : '');
+    const gm = goldMult(color, id);
+    const html = pieceSVG(cells, color) + `<span class="pts${gm > 1 ? ' gold' : ''}">${gm > 1 ? '💰' : ''}+${p.size * gm}</span>` + (n > 1 ? `<span class="count">×${n}</span>` : '');
     if (btn.dataset.svg !== html) {
       // Un exemplaire vient d'être posé : petit rebond.
       if (btn.dataset.count && +btn.dataset.count > n) {
@@ -755,6 +815,7 @@ function refreshUI() {
   board.setOut(S.game.finished ? [] : blockedColors(S.game));
   renderPlayers();
   tickClock();
+  renderSoloBar();
   renderTray();
   renderOpponents();
   renderStatus();
@@ -791,8 +852,8 @@ function placementEffects(g, events, i, firstIdx) {
   let lost = 0, victim = null, worst = 0;
   for (const c of opponents) {
     if (g.placed[c] === 0) continue;
-    const a0 = getAnchors({ board: before, placed: g.placed }, c);
-    const a1 = new Set(getAnchors({ board: after, placed: g.placed }, c).map(([x, y]) => y * N + x));
+    const a0 = getAnchors({ board: before, placed: g.placed, size: g.size, starts: g.starts }, c);
+    const a1 = new Set(getAnchors({ board: after, placed: g.placed, size: g.size, starts: g.starts }, c).map(([x, y]) => y * N + x));
     const l = a0.filter(([x, y]) => !a1.has(y * N + x)).length;
     lost += l;
     if (l > worst) { worst = l; victim = c; }
@@ -800,7 +861,7 @@ function placementEffects(g, events, i, firstIdx) {
 
   // Bonus si c'était la toute dernière pièce de cette couleur.
   let bonus = 0;
-  if (g.remaining[ev.c].length === 0) {
+  if (g.remaining[ev.c].length === 0 && !S.solo) {
     let last = -1;
     g.history.forEach((e, k) => { if (!e.pass && e.c === ev.c) last = k; });
     if (last === firstIdx + i) bonus = ev.p === 1 ? 20 : 15;
@@ -816,7 +877,7 @@ function playEffects(ev, fx) {
   const cy = Math.max(1, Math.min(...ys) + 0.2);
   const mine = S.mode === 'online' ? S.game && S.game.colorOwner[ev.c] === S.mySeat : controllable(ev.c);
 
-  board.floatText(cx, cy, `+${size}`, ev.c, { scale: 0.8 + size * 0.09 });
+  board.floatText(cx, cy, `+${size * goldMult(ev.c, ev.p)}`, ev.c, { scale: 0.8 + size * 0.09 });
   let pattern = mine ? [45 + size * 22] : [25];
 
   if (fx.contacts.length) {
@@ -964,6 +1025,7 @@ setInterval(tickClock, 500);
 function showResults() {
   const g = S.game;
   if (!g || !g.finished) return;
+  if (S.solo) return soloResults();
   const { ranking, colors } = g.scores;
   const cols = gameSeatColors(g);
   const winners = ranking.filter(r => r.rank === 1);
@@ -1053,7 +1115,7 @@ function updateGhost() {
     return;
   }
   const valid = canPlace(S.game, S.game.turn, cells);
-  board.setGhost({ cells, color: S.game.turn, valid, label: `+${cells.length} pts` });
+  board.setGhost({ cells, color: S.game.turn, valid, label: `+${cells.length * goldMult(S.game.turn, S.sel.pieceId)} pts` });
   $('#btn-place').disabled = !valid;
   sendHover(cells, valid);
 }
@@ -1360,9 +1422,10 @@ $('#btn-menu').addEventListener('click', () => {
   openModal(`<h2>Menu</h2><div class="menu-list">
     ${extra}
     <button class="btn secondary" data-act="rules">📖 Règles du jeu</button>
-    ${!online ? '<button class="btn secondary" data-act="restart">🔄 Recommencer</button>' : ''}
+    ${!online && !S.solo ? '<button class="btn secondary" data-act="restart">🔄 Recommencer</button>' : ''}
+    ${S.solo && !S.game.finished ? '<button class="btn secondary" data-act="forfeit">🏳️ Abandonner le combat (−1 ❤️)</button>' : ''}
     ${isHost ? '<button class="btn secondary" data-act="lobby">↩ Retour au salon</button>' : ''}
-    <button class="btn secondary" data-act="quit">🚪 Quitter la partie</button>
+    ${S.solo ? '' : '<button class="btn secondary" data-act="quit">🚪 Quitter la partie</button>'}
   </div>`);
   $('#modal-body').onclick = ev => {
     const b = ev.target.closest('button'); if (!b) return;
@@ -1372,6 +1435,7 @@ $('#btn-menu').addEventListener('click', () => {
     else if (b.dataset.act === 'restart') { if (confirm('Recommencer la partie ?')) startLocal(); }
     else if (b.dataset.act === 'lobby') { netSend({ t: 'backToLobby' }); closeModal(); }
     else if (b.dataset.act === 'quit') { if (confirm('Quitter la partie ?')) quitGame(); }
+    else if (b.dataset.act === 'forfeit') { if (confirm('Abandonner ce combat ? Tu perds une vie.')) soloForfeit(); }
   };
 });
 
@@ -1565,6 +1629,8 @@ function onNet(msg) {
 }
 
 function onRoom(room) {
+  S.solo = null;
+  setDarkFoes(false);
   S.room = room;
   if (room.now) S.clockOffset = room.now - Date.now();
   S.mode = 'online';
@@ -1712,3 +1778,527 @@ function confetti() {
     else { toast('Choisis un pseudo puis appuie sur Rejoindre 🎲'); $('#input-name').focus(); }
   }
 })();
+
+// ======================================================================
+// Mode aventure (solo rogue-like)
+// ======================================================================
+const TIER_KEYS = ['easy', 'medium', 'hard'];
+const plural = (n, w) => `${n} ${w}${n > 1 ? 's' : ''}`;
+const hearts = n => (n <= 6 ? '❤️'.repeat(Math.max(0, n)) : `❤️ ×${n}`);
+
+// Points ×2 pour une pièce en or (mode aventure, joueur seulement).
+function goldMult(color, pieceId) {
+  return S.solo && color === PLAYER && S.solo.run.gold.includes(pieceId) ? 2 : 1;
+}
+
+function soloScore(color) {
+  return fightScore(S.game, color, S.solo.run, color === PLAYER ? S.solo.q.extra : 0);
+}
+
+function updateHomeRogue() {
+  const run = loadRun();
+  $('#rogue-label').textContent = run ? `Continuer l'aventure (n°${run.level} · 🪙 ${run.coins})` : 'Aventure solo';
+  const best = bestLevel();
+  $('#rogue-best').textContent = best ? `🏅 Record : adversaire n°${best}` : '';
+}
+
+$('#btn-rogue').addEventListener('click', () => { sfx.unlock(); sfx.select(); openRogue(); });
+$('#btn-rogue-back').addEventListener('click', () => { sfx.click(); show('home'); });
+
+function openRogue() {
+  S.rogue = loadRun() || newRun();
+  saveRun(S.rogue);
+  S.solo = null;
+  S.game = null;
+  S.mode = 'local';
+  renderRogue();
+  show('rogue');
+  if (S.rogue.openShop) setTimeout(showShop, 250);
+}
+
+function miniPieces(ids, gold = []) {
+  const counts = new Map();
+  for (const id of ids) counts.set(id, (counts.get(id) || 0) + 1);
+  return [...counts.keys()].sort((a, b) => a - b).map(id => {
+    const n = counts.get(id);
+    const g = gold.includes(id);
+    return `<span class="mini-piece${g ? ' gold' : ''}" title="${PIECE_BY_ID[id].name}${g ? ' (en or : points ×2)' : ''}">${pieceSVG(PIECE_BY_ID[id].cells, g ? 'gold' : 0)}${n > 1 ? `<span class="count">×${n}</span>` : ''}</span>`;
+  }).join('');
+}
+
+const squaresOf = ids => ids.reduce((t, id) => t + PIECE_BY_ID[id].size, 0);
+
+function renderRogue() {
+  const run = S.rogue;
+  const e = run.enemy;
+  $('#rogue-lives').innerHTML = `${hearts(run.lives)} <span class="coins">🪙 ${run.coins}</span>`;
+  const perks = Object.entries(run.perks).filter(([, n]) => n > 0).map(([k, n]) =>
+    `<div class="perk${PERKS[k].kind === 'quest' ? ' quest' : ''}" title="${esc(PERKS[k].desc)}"><span class="pi">${PERKS[k].icon}</span><span><b>${PERKS[k].name}${n > 1 ? ` ×${n}` : ''}</b><small>${PERKS[k].desc}</small></span></div>`).join('');
+  const tier = TIER_LABEL[TIER_KEYS[e.tier]];
+  const foes = e.foes || [e];
+  const eDeck = enemyDeckFor(run);
+  const diff = squaresOf(eDeck) - squaresOf(run.deck);
+  const biome = BIOMES[e.biome] || BIOMES.plain;
+  $('#rogue-body').innerHTML = `
+    <div class="enemy-card${e.boss ? ' boss' : ''}">
+      <div class="lvl">Adversaire n°${e.level}${e.boss ? ' · 👑 BOSS' : ''}${foes.length > 1 ? ` · ⚔️ ${foes.length} contre toi` : ''}</div>
+      <div class="avatar${foes.length > 1 ? ' multi' : ''}">${foes.map(x => `<span>${x.avatar}</span>`).join('')}</div>
+      <div class="ename">${esc(foeNames(e))}</div>
+      <div class="eage">${foes.map(x => plural(x.age, 'an')).join(' · ')} · IA ${tier}${run.perks.sleep ? ' · 😴 endormi·e' : ''}</div>
+      <div class="estats"><span>${biome.icon} ${biome.name} ${e.size}×${e.size}</span><span>🧩 ${plural(eDeck.length, 'pièce')}${foes.length > 1 ? ' chacun' : ''} · ${squaresOf(eDeck)} carrés${diff > 0 ? ` <b class="warn">(${diff} de plus que toi)</b>` : ''}</span></div>
+      ${e.traits.length ? `<div class="traits">${e.traits.map(t => `<div class="trait"><b>${TRAITS[t].icon} ${TRAITS[t].name}</b><small>${TRAITS[t].desc}</small></div>`).join('')}</div>` : ''}
+    </div>
+    <div class="btn-row">
+      <button id="btn-fight" class="btn primary big">⚔️ Combattre !</button>
+      <button id="btn-shop" class="btn secondary big shop-btn">🛒 Boutique</button>
+    </div>
+    <h3 class="rsec">Tes pièces <small>${plural(run.deck.length, 'pièce')} · ${squaresOf(run.deck)} carrés</small></h3>
+    <div class="mini-tray rogue-deck">${miniPieces(run.deck, run.gold)}</div>
+    <h3 class="rsec">Tes bonus</h3>
+    <div class="perk-list">${perks || '<p class="hint">Aucun pour l\'instant. Gagne de l\'or 🪙 en combat et dépense-le à la boutique !</p>'}</div>
+    <p class="hint center rogue-foot">Chaque carré posé rapporte 1 point ; à la fin d'une victoire, tes points deviennent de l'or 🪙.<br>
+      Une défaite coûte une vie ❤️ et rapporte bien moins d'or.<br>
+      🏅 Record : adversaire n°${Math.max(bestLevel(), run.level)} · ${plural(run.wins, 'victoire')} · 🪙 ${run.earned || 0} gagnés au total<br>
+      <button id="btn-rogue-quit" class="link-btn">Abandonner l'aventure</button></p>`;
+  $('#btn-fight').addEventListener('click', () => { sfx.unlock(); sfx.select(); startFight(); });
+  $('#btn-shop').addEventListener('click', () => { sfx.unlock(); sfx.click(); showShop(); });
+  $('#btn-rogue-quit').addEventListener('click', () => {
+    if (!confirm('Abandonner cette aventure et repartir du niveau 1 ?')) return;
+    recordBest(run.level);
+    clearRun();
+    openRogue();
+  });
+}
+
+function startFight() {
+  const run = S.rogue;
+  const e = run.enemy;
+  const setup = fightSetup(run);
+  const foes = e.foes || [e];
+  S.mode = 'local';
+  setDarkFoes(true);
+  // Siège 0 : toi (bleu). Les autres sièges : les adversaires, selon leur couleur.
+  S.seats = seatColors(setup.numPlayers, false).map(([c]) => {
+    if (c === PLAYER) return { type: 'human', name: myName() || 'Toi', connected: true };
+    const k = setup.foeColors.indexOf(c);
+    return { type: 'ai', aiLevel: setup.aiLevel, name: `${e.boss && k === 0 ? '👑 ' : ''}${foes[k].name}`, connected: true };
+  });
+  S.solo = {
+    run, setup,
+    charges: { hint: run.perks.hint || 0, undo: run.perks.undo || 0, double: run.perks.double || 0, breaker: run.perks.breaker || 0 },
+    armed: false,
+    busy: false,
+    undoSnap: null,
+    q: { done: {}, combo: 0, contacts: 0, extra: 0 },
+  };
+  S.solo.foeColors = setup.foeColors;
+  S.game = createGame(setup.numPlayers, {
+    size: setup.size, decks: setup.decks, extraStarts: setup.extraStarts, rocks: setup.obstacles, first: setup.first,
+    decor: { biome: setup.biome, bridges: setup.bridges },
+  });
+  S.clockOffset = 0;
+  S.botLast = {};
+  enterGame(true);
+  banner(foes.length > 1 ? `${foes.map(x => x.avatar).join('')} ${foes.length} adversaires !` : `${e.avatar} ${e.name}, ${plural(e.age, 'an')}`, ENEMY);
+  const notes = [];
+  if (setup.stolen.length) notes.push(`🦊 Tu as volé : ${setup.stolen.map(id => PIECE_BY_ID[id].name).join(', ')}`);
+  if (setup.slept) notes.push('😴 Ton adversaire est tout endormi');
+  if (setup.lost.length) notes.push(`😱 ${e.name} t'a pris : ${setup.lost.map(id => PIECE_BY_ID[id].name).join(', ')}`);
+  if (setup.first === ENEMY) notes.push('⚡ Ton adversaire joue en premier');
+  if (foes.length > 1) notes.push(`⚔️ ${foeNames(e)} : bats-les tous !`);
+  if (notes.length) setTimeout(() => toast(notes.join(' · ')), 1400);
+}
+
+function renderSoloBar() {
+  const bar = $('#solo-bar');
+  if (!S.solo || !S.game) { bar.hidden = true; return; }
+  bar.hidden = false;
+  const { run, charges, armed, undoSnap, q } = S.solo;
+  const my = isMyTurn();
+  const btn = (act, label, n, ok, on = false) => (n > 0
+    ? `<button class="sbtn${on ? ' on' : ''}" data-act="${act}"${my && ok ? '' : ' disabled'}>${label} <b>${n}</b></button>` : '');
+  const quests = QUESTS.filter(k => run.perks[k]).map(k => {
+    const p = questProgress(k, S.game, q);
+    return `<span class="quest${p.done ? ' done' : ''}" title="${esc(PERKS[k].desc)}">${PERKS[k].icon} ${p.done ? '✅' : p.text}</span>`;
+  }).join('');
+  const html = `<span class="sinfo">N°${run.enemy.level} · ${hearts(run.lives)} · <span class="coins" title="Ton or (le score de ce combat s'y ajoute si tu gagnes)">🪙 ${run.coins} <i>+${soloScore(PLAYER).total}</i></span></span>` +
+    btn('hint', '💡 Indice', charges.hint, true) +
+    btn('undo', '↩️ Annuler', charges.undo, !!undoSnap) +
+    btn('double', armed ? '⏩ Activé !' : '⏩ Double tour', charges.double, true, armed) +
+    btn('breaker', '🏓 Casse-brique', charges.breaker, true) +
+    '<button class="sbtn bag" data-act="bag" title="Voir tes bonus">🎒 Mes bonus</button>' +
+    (quests ? `<span class="quests">${quests}</span>` : '');
+  if (bar.dataset.html !== html) { bar.innerHTML = html; bar.dataset.html = html; }
+}
+
+$('#solo-bar').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b || b.disabled || !S.solo) return;
+  sfx.unlock();
+  if (b.dataset.act === 'bag') { sfx.click(); showBag(); return; }
+  if (b.dataset.act === 'hint') soloHint();
+  else if (b.dataset.act === 'undo') soloUndo();
+  else if (b.dataset.act === 'breaker') soloBreaker();
+  else if (b.dataset.act === 'double') {
+    S.solo.armed = !S.solo.armed;
+    sfx.select();
+    if (S.solo.armed) toast('⏩ Ton prochain coup sera suivi d\'un deuxième !');
+    refreshUI();
+  }
+});
+
+// Après une capture ou un casse-brique : remet en jeu une couleur qui peut de nouveau jouer,
+// et passe la main si le joueur actuel est coincé.
+function fixTurn(g) {
+  if (g.finished) return;
+  for (const c of g.colorsInPlay) if (g.out[c] && g.remaining[c].length && hasAnyMove(g, c)) g.out[c] = false;
+  if (!hasAnyMove(g, g.turn)) advanceTurn(g);
+}
+
+// Quêtes passives, vérifiées après chacun de tes coups.
+function soloQuests(g, move) {
+  const { q, run } = S.solo;
+  const perks = run.perks;
+  const n = g.size;
+  const fx = { msgs: [], again: false, flash: [] };
+  let contacts = 0;
+  for (const [x, y] of move.cells) {
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nx = x + dx, ny = y + dy;
+      if (nx >= 0 && ny >= 0 && nx < n && ny < n && S.solo.foeColors.includes(g.board[ny * n + nx])) contacts++;
+    }
+  }
+  q.contacts += contacts;
+  q.combo = move.cells.length === 5 ? q.combo + 1 : 0;
+  const nameOf = c => S.seats[g.colorOwner[c]].name;
+  const foe = nameOf(ENEMY);
+
+  if (perks.qContact && !q.done.qContact && q.contacts >= CONTACT_GOAL) {
+    q.done.qContact = true;
+    // Celui qui a le plus de carrés en réserve perd sa plus grosse pièce.
+    const target = S.solo.foeColors.reduce((best, c) => (squaresOf(g.remaining[c]) > squaresOf(g.remaining[best]) ? c : best));
+    const rem = g.remaining[target];
+    if (rem.length) {
+      let bi = 0;
+      rem.forEach((id, j) => { if (PIECE_BY_ID[id].size > PIECE_BY_ID[rem[bi]].size) bi = j; });
+      const id = rem.splice(bi, 1)[0];
+      fx.msgs.push(`🤜 Bagarreur ! ${nameOf(target)} perd son ${PIECE_BY_ID[id].name}`);
+    }
+  }
+  if (perks.qCombo && !q.done.qCombo && q.combo >= COMBO_GOAL) { q.done.qCombo = true; fx.again = true; }
+  if (perks.qCenter && !q.done.qCenter && centerCells(n).some(([x, y]) => move.cells.some(c => c[0] === x && c[1] === y))) {
+    q.done.qCenter = true;
+    q.extra += 15;
+    fx.msgs.push('🎯 Plein centre ! +15 points');
+    fx.flash.push(...move.cells);
+  }
+  if (perks.qCorners && !q.done.qCorners && questCorners(g).every(([x, y]) => g.board[y * n + x] === PLAYER)) {
+    const first = g.history.find(ev => !ev.pass && ev.c === ENEMY);
+    if (first) {
+      q.done.qCorners = true;
+      const conv = first.cells.filter(([x, y]) => g.board[y * n + x] === ENEMY);
+      for (const [x, y] of conv) g.board[y * n + x] = PLAYER;
+      fx.flash.push(...conv);
+      fx.msgs.push(`🧭 Explorateur ! La 1re pièce de ${foe} devient la tienne !`);
+    }
+  }
+  return fx;
+}
+
+function playQuestFx(fx) {
+  if (!fx.msgs.length && !fx.flash.length) return;
+  const delay = Math.max(0, S.animUntil - performance.now()) + 150;
+  setTimeout(() => {
+    fx.msgs.forEach((m, i) => setTimeout(() => { toast(m); sfx.bonus(); vibrate([60, 40, 120]); }, i * 1500));
+    if (fx.flash.length) {
+      for (const [x, y] of fx.flash) board.burst(x, y, PLAYER, 12, 1.2);
+      flashBoard(PLAYER);
+      board.shake(1.5);
+    }
+  }, delay);
+}
+
+// 💡 Montre un très bon coup (calculé par l'IA difficile).
+function soloHint() {
+  const so = S.solo;
+  if (!so || so.charges.hint <= 0 || !isMyTurn()) return;
+  const m = chooseMove(S.game, PLAYER, 'hard');
+  if (!m) { toast('Aucun coup possible…', true); return; }
+  so.charges.hint--;
+  const p = PIECE_BY_ID[m.pieceId];
+  const key = shapeKey(m.cells);
+  search: for (const flip of [false, true]) {
+    for (let rot = 0; rot < 4; rot++) {
+      if (shapeKey(transform(p.cells, rot, flip)) === key) { S.sel = { pieceId: m.pieceId, rot, flip }; break search; }
+    }
+  }
+  S.ghostPos = { x: Math.min(...m.cells.map(q => q[0])), y: Math.min(...m.cells.map(q => q[1])) };
+  sfx.bonus();
+  toast(`💡 Mamie conseille : ${p.name} ici !`);
+  refreshUI();
+}
+
+// ↩️ Revient juste avant ton dernier coup (et la réponse de l'adversaire).
+function soloUndo() {
+  const so = S.solo;
+  if (!so || !so.undoSnap || so.charges.undo <= 0 || !isMyTurn()) return;
+  clearTimeout(S.aiTimer);
+  so.charges.undo--;
+  S.game = so.undoSnap.g;
+  so.q = so.undoSnap.q;
+  so.undoSnap = null;
+  so.armed = false;
+  S.sel = null;
+  S.ghostPos = null;
+  S.seenHistory = S.game.history.length;
+  S.lastTurnSeat = null;
+  S.game.turnStart = Date.now();
+  board.setRemoteGhost(null);
+  board.setBoard(S.game.board);
+  const last = [...S.game.history].reverse().find(ev => !ev.pass);
+  board.setLastMove(last ? last.cells : null);
+  sfx.rotate();
+  toast('↩️ Retour en arrière !');
+  refreshUI();
+}
+
+// 🏓 Casse-brique : une balle traverse le plateau et casse jusqu'à 4 carrés adverses ou rochers.
+function soloBreaker() {
+  const so = S.solo;
+  if (!so || so.charges.breaker <= 0 || !isMyTurn()) return;
+  const g = S.game;
+  const n = g.size;
+  so.charges.breaker--;
+  so.busy = true;
+  so.undoSnap = null;
+  S.sel = null;
+  S.ghostPos = null;
+  const { path, hits } = breakerPath(g.board, n, so.foeColors, 4);
+  sfx.zap();
+  refreshUI();
+  board.animateBall(path, hits, h => {
+    const i = h.y * n + h.x;
+    const was = g.board[i];
+    g.board[i] = -1;
+    board.setBoard(g.board);
+    board.burst(h.x, h.y, was >= 0 ? was : 1, 16, 1.4);
+    board.floatText(h.x + 0.5, h.y, '💥', null, { scale: 0.9, dur: 900 });
+    board.shake(1.4);
+    sfx.block(2);
+    vibrate(50);
+  }, () => {
+    so.busy = false;
+    fixTurn(g);
+    toast(hits.length ? `🏓 ${plural(hits.length, 'carré')} cassé${hits.length > 1 ? 's' : ''} !` : '🏓 La balle n\'a rien touché…');
+    onGameUpdate();
+  });
+}
+
+// Ton score et celui de chaque adversaire ; « them » = le meilleur d'entre eux (à battre).
+function soloScores() {
+  const g = S.game;
+  const foes = S.solo.foeColors.map(c => ({ c, name: S.seats[g.colorOwner[c]].name, total: soloScore(c).total }));
+  const them = foes.reduce((a, b) => (b.total > a.total ? b : a));
+  return { me: soloScore(PLAYER), them, foes };
+}
+
+function scoreList(me, foes, earned, label) {
+  return `<ul class="score-parts">${me.parts.map(p => `<li><span>${p.label}</span><b>+${p.pts}</b></li>`).join('')}
+    <li class="tot"><span>Toi</span><b>${me.total}</b></li>
+    ${foes.map(x => `<li class="tot foe"><span>${dotHTML(x.c, true)} ${esc(x.name)}</span><b>${x.total}</b></li>`).join('')}
+    <li class="gold"><span>🪙 ${label}</span><b>+${earned}</b></li></ul>`;
+}
+
+function soloResults() {
+  const so = S.solo;
+  const run = so.run;
+  const e = run.enemy;
+  const { me, them, foes } = soloScores();
+  const who = esc(foeNames(e));
+  if (so.setup.slept) run.perks.sleep = Math.max(0, (run.perks.sleep || 0) - 1);
+  const won = me.total > them.total;
+  const earned = goldReward(run, me.total, won);
+  run.coins += earned;
+  run.earned = (run.earned || 0) + earned;
+  if (won) {
+    run.wins++;
+    const wasBoss = e.boss;
+    if (wasBoss) run.lives++;
+    run.level++;
+    recordBest(run.level);
+    run.enemy = makeEnemy(run.level);
+    run.shop = rollShop(run, wasBoss);
+    run.openShop = true;
+    saveRun(run);
+    openModal(`<h2 class="winner-title">🏆 Victoire !</h2>
+      <p class="center">Tu bats <b>${who}</b>${foes.length === 1 ? ` (${plural(e.age, 'an')})` : ''}${wasBoss ? '<br>👑 Boss vaincu : +1 ❤️' : ''}</p>
+      ${scoreList(me, foes, earned, `Or gagné${run.perks.interest ? ' (avec la tirelire)' : ''}`)}
+      <p class="center coins big">🪙 ${run.coins}</p>
+      <button id="btn-reward" class="btn primary big">🛒 Aller à la boutique</button>`, { closable: false });
+    $('#btn-reward').addEventListener('click', () => { sfx.select(); backToRogue(); showShop(); });
+    sfx.victory(true);
+    confetti();
+    return;
+  }
+  const parts = scoreList(me, foes, earned, 'Lot de consolation');
+  if (me.total === them.total) {
+    saveRun(run);
+    openModal(`<h2 class="winner-title">🤝 Égalité !</h2>
+      <p class="center">${me.total} partout contre <b>${esc(them.name)}</b>. Pas de vie perdue : on rejoue !</p>${parts}
+      <div class="btn-row"><button id="btn-again" class="btn primary">🔄 Rejouer</button><button id="btn-map" class="btn secondary">🗺️ Aventure</button></div>`, { closable: false });
+    $('#btn-again').addEventListener('click', () => { sfx.select(); startFight(); });
+    $('#btn-map').addEventListener('click', () => { sfx.click(); backToRogue(); });
+    return;
+  }
+  soloLoss(`<b>${esc(them.name)}</b> te bat <b>${them.total}</b> à <b>${me.total}</b>.`, parts);
+}
+
+function soloForfeit() {
+  clearTimeout(S.aiTimer);
+  const so = S.solo;
+  if (so.setup.slept) so.run.perks.sleep = Math.max(0, (so.run.perks.sleep || 0) - 1);
+  soloLoss(`Tu abandonnes face à <b>${esc(foeNames(so.run.enemy))}</b>.`, '');
+}
+
+function soloLoss(text, parts) {
+  const run = S.solo.run;
+  run.lives--;
+  sfx.victory(false);
+  vibrate([200, 100, 300]);
+  if (run.lives <= 0) {
+    recordBest(run.level);
+    clearRun();
+    const best = bestLevel();
+    openModal(`<h2 class="winner-title">☠️ Fin de l'aventure</h2>
+      <p class="center">${text}<br>Plus de vies… Tu es arrivé·e jusqu'à l'adversaire <b>n°${run.level}</b> avec ${plural(run.wins, 'victoire')} et 🪙 ${run.earned || 0} gagnés.<br>🏅 Record : adversaire n°${best}</p>${parts}
+      <div class="btn-row"><button id="btn-again" class="btn primary">⚔️ Nouvelle aventure</button><button id="btn-map" class="btn secondary">🏠 Menu</button></div>`, { closable: false });
+    $('#btn-again').addEventListener('click', () => { sfx.select(); S.solo = null; closeModal(); openRogue(); });
+    $('#btn-map').addEventListener('click', () => { sfx.click(); S.solo = null; S.game = null; closeModal(); show('home'); });
+    return;
+  }
+  saveRun(run);
+  openModal(`<h2 class="winner-title">💔 Défaite</h2>
+    <p class="center">${text}<br>Il te reste ${hearts(run.lives)}</p>${parts}
+    <div class="btn-row"><button id="btn-again" class="btn primary">🔄 Revanche</button><button id="btn-map" class="btn secondary">🗺️ Aventure</button></div>`, { closable: false });
+  $('#btn-again').addEventListener('click', () => { sfx.select(); startFight(); });
+  $('#btn-map').addEventListener('click', () => { sfx.click(); backToRogue(); });
+}
+
+function backToRogue() {
+  clearTimeout(S.aiTimer);
+  clearTimeout(S.slowTimer); S.slowKey = null;
+  closeModal();
+  S.solo = null;
+  setDarkFoes(false);
+  S.game = null;
+  renderRogue();
+  show('rogue');
+}
+
+// ----------------------------------------------------------------------
+// Boutique
+// ----------------------------------------------------------------------
+function offerHTML(o, i, anim) {
+  const run = S.rogue;
+  const price = priceOf(run, o);
+  let icon, title, desc, extra = '';
+  if (o.type === 'piece') {
+    const p = PIECE_BY_ID[o.id];
+    const owned = run.deck.filter(id => id === o.id).length;
+    icon = `<span class="card-piece">${pieceSVG(p.cells, 0)}</span>`;
+    title = p.name;
+    desc = `Nouvelle pièce : ${plural(p.size, 'carré')} de plus à poser à chaque combat.`;
+    if (owned) extra = `<small class="own">Tu en as déjà ${owned}</small>`;
+  } else {
+    const k = PERKS[o.key];
+    const n = run.perks[o.key] || 0;
+    icon = `<span class="card-icon">${k.icon}</span>`;
+    title = k.name;
+    desc = k.desc;
+    if (n) extra = `<small class="own">Tu l'as déjà ×${n}</small>`;
+  }
+  const can = !o.sold && run.coins >= price;
+  return `<div class="rcard ${o.rarity}${o.sold ? ' sold' : ''}${anim ? '' : ' noanim'}" style="animation-delay:${0.05 + i * 0.1}s">
+    <span class="rar">${o.type === 'piece' ? 'Pièce' : RARITY[o.rarity].label}</span>${icon}<b>${title}</b><span class="desc">${desc}</span>${extra}
+    <button class="buy" data-i="${i}"${can ? '' : ' disabled'}>${o.sold ? '✔ Acheté' : `🪙 ${price}`}</button></div>`;
+}
+
+function showShop() {
+  const run = S.rogue;
+  if (!run) return;
+  if (!run.shop) run.shop = rollShop(run);
+  run.openShop = false;
+  saveRun(run);
+  renderShop(true);
+  sfx.bonus();
+}
+
+function renderShop(anim) {
+  const run = S.rogue;
+  const shop = run.shop;
+  const rp = rerollPrice(shop);
+  const e = run.enemy;
+  openModal(`<div class="shop-head"><h2>🛒 Boutique</h2><span class="coins big">🪙 ${run.coins}</span></div>
+    <p class="hint">Prochain combat : ${(e.foes || [e]).map(x => x.avatar).join('')} <b>${esc(foeNames(e))}</b>${e.boss ? ' · 👑 BOSS' : ''} · ${plural(enemyDeckFor(run).length, 'pièce')}${(e.foes || [e]).length > 1 ? ' chacun' : ''}</p>
+    <div class="shop-grid">${shop.offers.map((o, i) => offerHTML(o, i, anim)).join('')}</div>
+    <div class="btn-row shop-actions">
+      <button id="shop-reroll" class="btn secondary"${run.coins < rp ? ' disabled' : ''}>🔄 Relancer · 🪙 ${rp}</button>
+      <button id="shop-close" class="btn primary">Continuer ➜</button>
+    </div>`, { closable: false });
+  $('#modal-body').onclick = ev => {
+    const b = ev.target.closest('button'); if (!b || b.disabled) return;
+    if (b.id === 'shop-close') {
+      sfx.click();
+      $('#modal-body').onclick = null;
+      closeModal();
+      renderRogue();
+      return;
+    }
+    if (b.id === 'shop-reroll') {
+      run.coins -= rp;
+      const rerolls = shop.rerolls + 1;
+      run.shop = rollShop(run, shop.boss);
+      run.shop.rerolls = rerolls;
+      saveRun(run);
+      sfx.rotate();
+      renderShop(true);
+      return;
+    }
+    if (b.classList.contains('buy')) {
+      const o = shop.offers[+b.dataset.i];
+      const price = priceOf(run, o);
+      if (o.sold || run.coins < price) return;
+      run.coins -= price;
+      o.sold = true;
+      const msg = applyOffer(run, o);
+      saveRun(run);
+      sfx.bonus();
+      vibrate([30, 30, 60]);
+      toast('🛍️ ' + msg);
+      renderShop(false);
+    }
+  };
+}
+
+updateHomeRogue();
+
+// 🎒 Tes bonus, consultables pendant un combat.
+function perkListHTML(run, charges) {
+  const items = Object.entries(run.perks).filter(([, n]) => n > 0).map(([k, n]) => {
+    const p = PERKS[k];
+    const left = charges && charges[k] != null ? ` · <b>${charges[k]} restant${charges[k] > 1 ? 's' : ''}</b>` : '';
+    return `<div class="perk${p.kind === 'quest' ? ' quest' : ''}"><span class="pi">${p.icon}</span><span><b>${p.name}${n > 1 ? ` ×${n}` : ''}</b><small>${p.desc}${left}</small></span></div>`;
+  }).join('');
+  return items || '<p class="hint">Aucun bonus pour l\'instant. Passe à la boutique 🛒 entre deux combats !</p>';
+}
+
+function showBag() {
+  const so = S.solo;
+  if (!so) return;
+  const run = so.run;
+  const gold = run.gold.length ? `<h3>✨ Pièces en or (points ×2)</h3><div class="mini-tray rogue-deck">${miniPieces(run.gold, run.gold)}</div>` : '';
+  openModal(`<h2>🎒 Mes bonus</h2>
+    <p class="hint">❤️ ${run.lives} · 🪙 ${run.coins} · Adversaire n°${run.enemy.level}</p>
+    <div class="perk-list">${perkListHTML(run, so.charges)}</div>${gold}
+    <h3>🧩 Tes pièces pour ce combat</h3><div class="mini-tray rogue-deck">${miniPieces(so.setup.decks[PLAYER], run.gold)}</div>`);
+  $('#modal-body').onclick = null;
+}

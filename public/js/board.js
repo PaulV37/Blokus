@@ -1,5 +1,9 @@
 // Rendu du plateau sur <canvas> : tuiles en plastique brillant, chute animée, particules.
-import { BOARD_SIZE as N, COLORS, CORNERS } from './shared/pieces.js';
+import { BOARD_SIZE, COLORS } from './shared/pieces.js';
+
+// Taille courante du plateau (20 en partie classique, variable en mode aventure).
+let N = BOARD_SIZE;
+const cornersOf = n => [[0, 0], [n - 1, 0], [n - 1, n - 1], [0, n - 1]];
 
 const easeOutBack = t => { const c1 = 1.6, c3 = c1 + 1; return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2); };
 const easeOutCubic = t => 1 - Math.pow(1 - t, 3);
@@ -65,6 +69,16 @@ export function drawTile(ctx, x, y, s, color, { ghost = false, invalid = false }
   ctx.fillRect(bx, by, bs, bs);
   ctx.restore();
 
+  if (col.rim && !invalid) {
+    ctx.save();
+    roundRect(ctx, bx + s * 0.02, by + s * 0.02, bs - s * 0.04, bs - s * 0.04, r);
+    ctx.lineWidth = Math.max(1, s * 0.05);
+    ctx.strokeStyle = col.rim;
+    ctx.globalAlpha = ghost ? 0.6 : 0.85;
+    ctx.stroke();
+    ctx.restore();
+  }
+
   if (invalid) {
     ctx.save();
     roundRect(ctx, bx, by, bs, bs, r);
@@ -73,6 +87,71 @@ export function drawTile(ctx, x, y, s, color, { ghost = false, invalid = false }
     ctx.stroke();
     ctx.restore();
   }
+}
+
+// Petit générateur pseudo-aléatoire reproductible (le décor ne bouge pas d'un rendu à l'autre).
+function seeded(seed) {
+  let t = seed >>> 0;
+  return () => { t += 0x6d2b79f5; let r = Math.imul(t ^ (t >>> 15), 1 | t); r ^= r + Math.imul(r ^ (r >>> 7), 61 | r); return ((r ^ (r >>> 14)) >>> 0) / 4294967296; };
+}
+
+function drawRock(ctx, px, py, c, i) {
+  const m = c * 0.1, rnd = seeded(i * 31 + 7);
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.5)'; ctx.shadowBlur = c * 0.15; ctx.shadowOffsetY = c * 0.06;
+  ctx.beginPath();
+  ctx.moveTo(px + m + c * 0.1 * rnd(), py + c - m);
+  ctx.lineTo(px + m, py + c * (0.45 + 0.15 * rnd()));
+  ctx.lineTo(px + c * (0.25 + 0.08 * rnd()), py + m + c * 0.08);
+  ctx.lineTo(px + c * (0.6 + 0.1 * rnd()), py + m);
+  ctx.lineTo(px + c - m, py + c * (0.35 + 0.1 * rnd()));
+  ctx.lineTo(px + c - m - c * 0.04, py + c - m);
+  ctx.closePath();
+  const rg = ctx.createLinearGradient(px, py, px + c, py + c);
+  rg.addColorStop(0, '#a3a5b5'); rg.addColorStop(0.5, '#6b6d80'); rg.addColorStop(1, '#3a3c4e');
+  ctx.fillStyle = rg; ctx.fill();
+  ctx.shadowColor = 'transparent';
+  ctx.strokeStyle = 'rgba(255,255,255,0.2)'; ctx.lineWidth = Math.max(1, c * 0.04); ctx.stroke();
+  ctx.strokeStyle = 'rgba(0,0,0,0.25)';
+  ctx.beginPath(); ctx.moveTo(px + c * 0.35, py + c * 0.3); ctx.lineTo(px + c * 0.5, py + c * 0.55); ctx.lineTo(px + c * 0.45, py + c * 0.75); ctx.stroke();
+  ctx.restore();
+}
+
+function drawTree(ctx, px, py, c, i, biome) {
+  const rnd = seeded(i * 17 + 3);
+  const pine = biome === 'forest' || biome === 'mountain' ? rnd() < 0.7 : rnd() < 0.25;
+  const cx = px + c / 2;
+  ctx.save();
+  // Ombre au sol.
+  ctx.fillStyle = 'rgba(0,0,0,0.25)';
+  ctx.beginPath(); ctx.ellipse(cx + c * 0.06, py + c * 0.86, c * 0.34, c * 0.1, 0, 0, Math.PI * 2); ctx.fill();
+  // Tronc.
+  ctx.fillStyle = '#6b4423';
+  ctx.fillRect(cx - c * 0.06, py + c * 0.58, c * 0.12, c * 0.28);
+  if (pine) {
+    const h = 0.32 + rnd() * 0.04;
+    for (let k = 0; k < 3; k++) {
+      const top = py + c * (0.04 + k * 0.17), w = c * (0.2 + k * 0.1);
+      const tg = ctx.createLinearGradient(cx - w, top, cx + w, top + c * h);
+      tg.addColorStop(0, '#3f9a4a'); tg.addColorStop(1, '#14522a');
+      ctx.fillStyle = tg;
+      ctx.beginPath(); ctx.moveTo(cx, top); ctx.lineTo(cx + w, top + c * h); ctx.lineTo(cx - w, top + c * h); ctx.closePath(); ctx.fill();
+    }
+  } else {
+    const blobs = [[0, 0.36, 0.3], [-0.17, 0.46, 0.2], [0.17, 0.46, 0.2], [0, 0.24, 0.2]];
+    for (const [dx, dy, r] of blobs) {
+      const bx = cx + dx * c, by = py + dy * c;
+      const tg = ctx.createRadialGradient(bx - r * c * 0.3, by - r * c * 0.4, r * c * 0.1, bx, by, r * c);
+      tg.addColorStop(0, '#7fd06a'); tg.addColorStop(1, '#2f7a32');
+      ctx.fillStyle = tg;
+      ctx.beginPath(); ctx.arc(bx, by, r * c, 0, Math.PI * 2); ctx.fill();
+    }
+    if (rnd() < 0.3) { // quelques pommes
+      ctx.fillStyle = '#e8434f';
+      for (let k = 0; k < 3; k++) { ctx.beginPath(); ctx.arc(cx + (rnd() - 0.5) * c * 0.4, py + c * (0.3 + rnd() * 0.2), c * 0.035, 0, Math.PI * 2); ctx.fill(); }
+    }
+  }
+  ctx.restore();
 }
 
 export class BoardView {
@@ -99,6 +178,35 @@ export class BoardView {
     this.texts = [];
     this.zaps = [];
     this.taps = [];
+    this.starts = null;   // [{ c, x, y }] cases de départ affichées
+    this.rocks = [];
+    this.rockKey = '';
+  }
+
+  // Décor du mode aventure : { biome, bridges } (null = plateau classique).
+  setDecor(decor) {
+    const key = JSON.stringify(decor);
+    if (key === this.decorKey) return;
+    this.decorKey = key;
+    this.decor = decor;
+    this.bg = null;
+    this.invalidate();
+  }
+
+  // Change la taille du plateau (mode aventure) et les cases de départ à afficher.
+  setLayout(n, starts = null) {
+    const key = n + '|' + JSON.stringify(starts);
+    if (key === this.layoutKey) return;
+    this.layoutKey = key;
+    N = n;
+    this.starts = starts;
+    this.board = new Array(N * N).fill(-1);
+    this.hidden.clear();
+    this.anims = [];
+    if (this.canvas.width) this.cell = (this.canvas.width - this.frame * 2) / N;
+    this.sprites = {};
+    this.bg = null;
+    this.invalidate();
   }
 
   resize(cssSize) {
@@ -123,7 +231,15 @@ export class BoardView {
     this.invalidate();
   }
 
-  setBoard(board) { this.board = board.slice(); this.invalidate(); }
+  setBoard(board) {
+    this.board = board.slice();
+    // Obstacles (rochers -2, arbres -3, eau -4) : dessinés dans le fond, redessiné s'ils changent.
+    const rocks = [];
+    for (let i = 0; i < board.length; i++) if (board[i] <= -2) rocks.push(i);
+    const key = rocks.map(i => i + ':' + board[i]).join(',');
+    if (key !== this.rockKey) { this.rockKey = key; this.rocks = rocks; this.bg = null; }
+    this.invalidate();
+  }
   setGhost(g) { this.ghost = g; this.invalidate(); }
   setAnchors(cells, color) { this.anchors = cells && cells.length ? { cells, color } : null; this.invalidate(); }
   setLastMove(cells) { this.lastMove = cells; this.lastMoveAt = performance.now(); this.invalidate(); }
@@ -283,38 +399,158 @@ export class BoardView {
     const ctx = cv.getContext('2d');
     const f = this.frame, c = this.cell;
 
-    // Cadre du plateau.
-    const g = ctx.createLinearGradient(0, 0, W, W);
-    g.addColorStop(0, '#2b3360'); g.addColorStop(1, '#151a36');
-    roundRect(ctx, 0, 0, W, W, f * 1.4);
-    ctx.fillStyle = g; ctx.fill();
-    ctx.strokeStyle = 'rgba(255,255,255,0.12)'; ctx.lineWidth = Math.max(1, W * 0.002); ctx.stroke();
+    if (this.decor) {
+      this.renderNature(ctx, W, f, c);
+    } else {
+      // Cadre du plateau.
+      const g = ctx.createLinearGradient(0, 0, W, W);
+      g.addColorStop(0, '#2b3360'); g.addColorStop(1, '#151a36');
+      roundRect(ctx, 0, 0, W, W, f * 1.4);
+      ctx.fillStyle = g; ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.12)'; ctx.lineWidth = Math.max(1, W * 0.002); ctx.stroke();
 
-    // Cases en creux.
-    for (let y = 0; y < N; y++) {
-      for (let x = 0; x < N; x++) {
-        const px = f + x * c, py = f + y * c, i = c * 0.08;
-        roundRect(ctx, px + i, py + i, c - 2 * i, c - 2 * i, c * 0.16);
-        const cg = ctx.createLinearGradient(px, py, px, py + c);
-        cg.addColorStop(0, '#0f1329'); cg.addColorStop(1, '#1c2244');
-        ctx.fillStyle = cg; ctx.fill();
-        ctx.strokeStyle = 'rgba(255,255,255,0.045)'; ctx.lineWidth = 1; ctx.stroke();
+      // Cases en creux.
+      for (let y = 0; y < N; y++) {
+        for (let x = 0; x < N; x++) {
+          const px = f + x * c, py = f + y * c, i = c * 0.08;
+          roundRect(ctx, px + i, py + i, c - 2 * i, c - 2 * i, c * 0.16);
+          const cg = ctx.createLinearGradient(px, py, px, py + c);
+          cg.addColorStop(0, '#0f1329'); cg.addColorStop(1, '#1c2244');
+          ctx.fillStyle = cg; ctx.fill();
+          ctx.strokeStyle = 'rgba(255,255,255,0.045)'; ctx.lineWidth = 1; ctx.stroke();
+        }
       }
-    }
-    // Repères du centre.
-    ctx.fillStyle = 'rgba(255,255,255,0.06)';
-    for (const [x, y] of [[4, 4], [15, 4], [4, 15], [15, 15], [9.5, 9.5]]) {
-      ctx.beginPath(); ctx.arc(f + (x + 0.5) * c, f + (y + 0.5) * c, c * 0.09, 0, Math.PI * 2); ctx.fill();
+      // Repères du centre.
+      ctx.fillStyle = 'rgba(255,255,255,0.06)';
+      const q = Math.round(N / 5) - 1, q2 = N - 1 - q, mid = (N - 1) / 2;
+      for (const [x, y] of [[q, q], [q2, q], [q, q2], [q2, q2], [mid, mid]]) {
+        ctx.beginPath(); ctx.arc(f + (x + 0.5) * c, f + (y + 0.5) * c, c * 0.09, 0, Math.PI * 2); ctx.fill();
+      }
+      for (const i of this.rocks) if (this.board[i] === -2) drawRock(ctx, f + (i % N) * c, f + Math.floor(i / N) * c, c, i);
     }
     // Coins de départ.
-    for (const col of this.colorsInPlay) {
-      const [x, y] = CORNERS[col];
+    const starts = this.starts || this.colorsInPlay.map(col => ({ c: col, x: cornersOf(N)[col][0], y: cornersOf(N)[col][1] }));
+    for (const { c: col, x, y } of starts) {
       const px = f + x * c, py = f + y * c, i = c * 0.08;
       roundRect(ctx, px + i, py + i, c - 2 * i, c - 2 * i, c * 0.16);
-      ctx.fillStyle = COLORS[col].hex + '40'; ctx.fill();
-      ctx.strokeStyle = COLORS[col].hex + 'cc'; ctx.lineWidth = Math.max(1.5, c * 0.07); ctx.stroke();
+      ctx.fillStyle = COLORS[col].hex + (this.decor ? '66' : '40'); ctx.fill();
+      ctx.strokeStyle = COLORS[col].rim || COLORS[col].hex + 'cc'; ctx.lineWidth = Math.max(1.5, c * 0.07); ctx.stroke();
     }
     this.bg = cv;
+  }
+
+  // Plateau « décor » : herbe, forêt, rivière avec ponts, arbres et rochers.
+  renderNature(ctx, W, f, c) {
+    const biome = this.decor.biome || 'plain';
+    const PAL = {
+      plain: { frame: ['#3d6b2a', '#24451a'], grass: [96, 48, 40], flowers: true },
+      forest: { frame: ['#1f4422', '#0f2614'], grass: [122, 38, 27], flowers: false },
+      river: { frame: ['#2f6534', '#173a1f'], grass: [104, 44, 36], flowers: true },
+      mountain: { frame: ['#4b5448', '#262c27'], grass: [86, 22, 34], flowers: false },
+    }[biome] || { frame: ['#3d6b2a', '#24451a'], grass: [96, 48, 40], flowers: true };
+    const rand = seeded(N * 7919 + biome.length);
+
+    // Cadre : haie de buissons.
+    const g = ctx.createLinearGradient(0, 0, W, W);
+    g.addColorStop(0, PAL.frame[0]); g.addColorStop(1, PAL.frame[1]);
+    roundRect(ctx, 0, 0, W, W, f * 1.4);
+    ctx.fillStyle = g; ctx.fill();
+    ctx.save();
+    roundRect(ctx, 0, 0, W, W, f * 1.4); ctx.clip();
+    for (let k = 0; k < 4 * 26; k++) {
+      const side = k % 4, t = (Math.floor(k / 4) + rand()) / 26;
+      const x = side === 0 ? t * W : side === 1 ? W - f * 0.4 : side === 2 ? t * W : f * 0.4;
+      const y = side === 0 ? f * 0.4 : side === 1 ? t * W : side === 2 ? W - f * 0.4 : t * W;
+      ctx.fillStyle = `hsl(${PAL.grass[0] + rand() * 20 - 10}, ${PAL.grass[1]}%, ${PAL.grass[2] - 10 + rand() * 12}%)`;
+      ctx.beginPath(); ctx.arc(x, y, f * (0.7 + rand() * 0.5), 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.restore();
+
+    // Herbe.
+    const water = new Set(this.rocks.filter(i => this.board[i] === -4));
+    const bridges = new Set(this.decor.bridges || []);
+    ctx.save();
+    ctx.beginPath(); ctx.rect(f, f, N * c, N * c); ctx.clip();
+    for (let y = 0; y < N; y++) {
+      for (let x = 0; x < N; x++) {
+        const px = f + x * c, py = f + y * c;
+        const l = PAL.grass[2] + (rand() - 0.5) * 5 + ((x + y) % 2 ? 1.2 : -1.2);
+        ctx.fillStyle = `hsl(${PAL.grass[0] + (rand() - 0.5) * 8}, ${PAL.grass[1]}%, ${l}%)`;
+        ctx.fillRect(px, py, c + 0.5, c + 0.5);
+        // Brins d'herbe et fleurs.
+        if (rand() < 0.35) {
+          ctx.strokeStyle = `hsla(${PAL.grass[0] + 10}, ${PAL.grass[1] + 10}%, ${l + 12}%, 0.7)`;
+          ctx.lineWidth = Math.max(1, c * 0.03);
+          const bx = px + c * (0.2 + rand() * 0.6), by = py + c * (0.35 + rand() * 0.5);
+          for (const d of [-0.08, 0, 0.08]) { ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(bx + d * c, by - c * 0.16); ctx.stroke(); }
+        }
+        if (PAL.flowers && rand() < 0.08) {
+          ctx.fillStyle = ['#fff6d5', '#ffd1e8', '#ffe066', '#c9b8ff'][Math.floor(rand() * 4)];
+          ctx.beginPath(); ctx.arc(px + c * (0.2 + rand() * 0.6), py + c * (0.2 + rand() * 0.6), c * 0.06, 0, Math.PI * 2); ctx.fill();
+        }
+      }
+    }
+    // Eau et ponts.
+    for (const i of [...water, ...bridges]) {
+      const x = i % N, y = Math.floor(i / N), px = f + x * c, py = f + y * c;
+      const wg = ctx.createLinearGradient(px, py, px + c, py + c);
+      wg.addColorStop(0, '#4fb3e8'); wg.addColorStop(1, '#2378b8');
+      ctx.fillStyle = wg;
+      ctx.fillRect(px - 0.5, py - 0.5, c + 1, c + 1);
+      ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = Math.max(1, c * 0.04);
+      for (let k = 0; k < 2; k++) {
+        const wy = py + c * (0.3 + k * 0.4), wx = px + c * (0.15 + rand() * 0.2);
+        ctx.beginPath(); ctx.moveTo(wx, wy);
+        ctx.quadraticCurveTo(wx + c * 0.15, wy - c * 0.08, wx + c * 0.3, wy);
+        ctx.quadraticCurveTo(wx + c * 0.45, wy + c * 0.08, wx + c * 0.6, wy);
+        ctx.stroke();
+      }
+    }
+    // Berges : liseré sableux autour de l'eau.
+    ctx.strokeStyle = 'rgba(230, 210, 150, 0.55)'; ctx.lineWidth = Math.max(1, c * 0.06);
+    for (const i of water) {
+      const x = i % N, y = Math.floor(i / N), px = f + x * c, py = f + y * c;
+      const wet = j => water.has(j) || bridges.has(j);
+      ctx.beginPath();
+      if (y > 0 && !wet(i - N)) { ctx.moveTo(px, py); ctx.lineTo(px + c, py); }
+      if (y < N - 1 && !wet(i + N)) { ctx.moveTo(px, py + c); ctx.lineTo(px + c, py + c); }
+      if (x > 0 && !wet(i - 1)) { ctx.moveTo(px, py); ctx.lineTo(px, py + c); }
+      if (x < N - 1 && !wet(i + 1)) { ctx.moveTo(px + c, py); ctx.lineTo(px + c, py + c); }
+      ctx.stroke();
+    }
+    for (const i of bridges) {
+      const x = i % N, y = Math.floor(i / N), px = f + x * c, py = f + y * c;
+      // Sens du pont : perpendiculaire à la rivière.
+      const horizontalRiver = water.has(i - 1) || water.has(i + 1);
+      ctx.save();
+      ctx.translate(px + c / 2, py + c / 2);
+      if (!horizontalRiver) ctx.rotate(Math.PI / 2);
+      ctx.shadowColor = 'rgba(0,0,0,0.4)'; ctx.shadowBlur = c * 0.12; ctx.shadowOffsetY = c * 0.05;
+      for (let k = 0; k < 4; k++) {
+        ctx.fillStyle = k % 2 ? '#9a6b3c' : '#b07d48';
+        ctx.fillRect(-c * 0.5 + k * c * 0.25 + c * 0.01, -c * 0.42, c * 0.23, c * 0.84);
+      }
+      ctx.shadowColor = 'transparent';
+      ctx.fillStyle = '#6b4423';
+      ctx.fillRect(-c * 0.52, -c * 0.46, c * 1.04, c * 0.08);
+      ctx.fillRect(-c * 0.52, c * 0.38, c * 1.04, c * 0.08);
+      ctx.restore();
+    }
+    // Quadrillage discret pour garder les repères de jeu.
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.13)'; ctx.lineWidth = Math.max(1, c * 0.02);
+    ctx.beginPath();
+    for (let k = 1; k < N; k++) {
+      ctx.moveTo(f + k * c, f); ctx.lineTo(f + k * c, f + N * c);
+      ctx.moveTo(f, f + k * c); ctx.lineTo(f + N * c, f + k * c);
+    }
+    ctx.stroke();
+    ctx.restore();
+    // Arbres et rochers (par-dessus, avec leur ombre).
+    for (const i of this.rocks) {
+      const v = this.board[i], px = f + (i % N) * c, py = f + Math.floor(i / N) * c;
+      if (v === -2) drawRock(ctx, px, py, c, i);
+      else if (v === -3) drawTree(ctx, px, py, c, i, biome);
+    }
   }
 
   draw(now) {
@@ -596,7 +832,50 @@ export class BoardView {
       });
     }
 
+    // Casse-brique : la balle rebondit et casse des carrés.
+    if (this.ball) {
+      const bl = this.ball;
+      const stepF = Math.max(0, (now - bl.t0) / bl.stepMs);
+      const last = bl.path.length - 1;
+      for (const h of bl.hits) {
+        if (!h.fired && h.step <= stepF) { h.fired = true; bl.onHit(h); }
+      }
+      if (stepF >= last) {
+        const done = bl.onDone;
+        this.ball = null;
+        if (done) done();
+      } else {
+        const pos = k => {
+          const i = Math.min(last, Math.floor(k)), t = Math.min(1, k - i);
+          const a = bl.path[i], b = bl.path[Math.min(last, i + 1)];
+          return [f + (a[0] + (b[0] - a[0]) * t + 0.5) * c, f + (a[1] + (b[1] - a[1]) * t + 0.5) * c];
+        };
+        ctx.save();
+        for (let k = 8; k >= 1; k--) {
+          const [tx, ty] = pos(Math.max(0, stepF - k * 0.18));
+          ctx.globalAlpha = 0.5 * (1 - k / 9);
+          ctx.fillStyle = '#7fd4ff';
+          ctx.beginPath(); ctx.arc(tx, ty, c * 0.22 * (1 - k / 12), 0, Math.PI * 2); ctx.fill();
+        }
+        const [bx, by] = pos(stepF);
+        ctx.globalAlpha = 1;
+        ctx.shadowColor = '#bfe9ff'; ctx.shadowBlur = c * 0.8;
+        const g2 = ctx.createRadialGradient(bx - c * 0.07, by - c * 0.07, c * 0.02, bx, by, c * 0.26);
+        g2.addColorStop(0, '#ffffff'); g2.addColorStop(0.6, '#bfe9ff'); g2.addColorStop(1, '#3aa0ff');
+        ctx.fillStyle = g2;
+        ctx.beginPath(); ctx.arc(bx, by, c * 0.26, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+        busy = true;
+      }
+    }
+
     if (busy) this.invalidate();
+  }
+
+  // Lance la balle du casse-brique le long d'un trajet (cases), avec un rappel à chaque carré cassé.
+  animateBall(path, hits, onHit, onDone, stepMs = 75) {
+    this.ball = { path, hits: hits.map(h => ({ ...h })), onHit, onDone, stepMs, t0: performance.now() };
+    this.invalidate();
   }
 
   // Étiquette arrondie (nom du joueur, points de la pièce).

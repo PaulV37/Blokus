@@ -1,5 +1,13 @@
 // Moteur de règles du Blokus. État 100 % JSON pour pouvoir circuler sur le réseau.
-import { BOARD_SIZE as N, CORNERS, PIECES, PIECE_BY_ID, shapeKey } from './pieces.js';
+import { BOARD_SIZE, PIECES, PIECE_BY_ID, shapeKey } from './pieces.js';
+
+// Taille du plateau d'une partie (20 par défaut ; plus petit en mode aventure).
+export const sizeOf = state => state.size || BOARD_SIZE;
+export const cornersFor = n => [[0, 0], [n - 1, 0], [n - 1, n - 1], [0, n - 1]];
+// Cases de départ d'une couleur (son coin, plus d'éventuels départs bonus).
+export const startsOf = (state, color) => (state.starts ? state.starts[color] : [cornersFor(sizeOf(state))[color]]);
+// Valeur d'une case rocher (infranchissable).
+export const ROCK = -2;
 
 // Couleurs contrôlées par chaque joueur (siège).
 // 2 joueurs, au choix :
@@ -37,7 +45,12 @@ export function assignColors(sets, shuffle, prefs) {
   return chosen.map(k => sets[k >= 0 ? k : free.shift()]);
 }
 
-export function createGame(numPlayers, { double = false, shuffle = false, prefs = null } = {}) {
+// Options du mode aventure : size (taille du plateau), decks (pièces par couleur),
+// extraStarts (cases de départ en plus par couleur), rocks (cases bloquées), first (couleur qui commence).
+export function createGame(numPlayers, {
+  double = false, shuffle = false, prefs = null, size = BOARD_SIZE, decks = null, extraStarts = null, rocks = null, first = null,
+  decor = null,
+} = {}) {
   double = numPlayers === 2 && !!double;
   // En duel (1 couleur chacun), chaque joueur reçoit deux jeux de pièces pour éviter les égalités.
   const copies = numPlayers === 2 && !double ? 2 : 1;
@@ -45,20 +58,28 @@ export function createGame(numPlayers, { double = false, shuffle = false, prefs 
   const colorOwner = [-1, -1, -1, -1];
   seatCols.forEach((cols, s) => cols.forEach(c => { colorOwner[c] = s; }));
   const colorsInPlay = [0, 1, 2, 3].filter(c => colorOwner[c] >= 0);
+  const board = new Array(size * size).fill(-1);
+  // Obstacles : [x, y] (rocher) ou [x, y, type] (type négatif : rocher, arbre, eau…).
+  for (const [x, y, v] of rocks || []) board[y * size + x] = v ?? ROCK;
+  const corners = cornersFor(size);
   return {
     id: Math.random().toString(36).slice(2, 10),
     numPlayers,
     double,
     copies,
     seatCols,
-    board: new Array(N * N).fill(-1),
+    size,
+    decor, // décor du mode aventure : { biome, bridges }
+    starts: corners.map((cc, c) => [cc, ...((extraStarts && extraStarts[c]) || [])]),
+    board,
     colorOwner,
     colorsInPlay,
-    remaining: [0, 1, 2, 3].map(c => (colorOwner[c] >= 0 ? PIECES.flatMap(p => Array(copies).fill(p.id)) : [])),
+    remaining: [0, 1, 2, 3].map(c => (colorOwner[c] < 0 ? []
+      : decks && decks[c] ? decks[c].slice() : PIECES.flatMap(p => Array(copies).fill(p.id)))),
     placed: [0, 0, 0, 0],
     lastPiece: [null, null, null, null],
     out: [0, 1, 2, 3].map(c => colorOwner[c] < 0),
-    turn: colorsInPlay[0],
+    turn: first != null && colorOwner[first] >= 0 ? first : colorsInPlay[0],
     history: [],
     finished: false,
     scores: null,
@@ -70,43 +91,46 @@ export function createGame(numPlayers, { double = false, shuffle = false, prefs 
   };
 }
 
-const inside = (x, y) => x >= 0 && y >= 0 && x < N && y < N;
-
 export function canPlace(state, color, cells) {
   const b = state.board;
-  const first = state.placed[color] === 0;
+  const N = sizeOf(state);
+  const starts = startsOf(state, color);
   let touch = false;
   for (const [x, y] of cells) {
-    if (!inside(x, y)) return false;
+    if (x < 0 || y < 0 || x >= N || y >= N) return false;
     const i = y * N + x;
     if (b[i] !== -1) return false;
     if ((x > 0 && b[i - 1] === color) || (x < N - 1 && b[i + 1] === color) ||
         (y > 0 && b[i - N] === color) || (y < N - 1 && b[i + N] === color)) return false;
     if (touch) continue;
-    if (first) {
-      if (x === CORNERS[color][0] && y === CORNERS[color][1]) touch = true;
-    } else if (
+    // Une case de départ compte comme un coin de sa couleur.
+    for (const [sx, sy] of starts) if (sx === x && sy === y) { touch = true; break; }
+    if (!touch && (
       (x > 0 && y > 0 && b[i - N - 1] === color) || (x < N - 1 && y > 0 && b[i - N + 1] === color) ||
       (x > 0 && y < N - 1 && b[i + N - 1] === color) || (x < N - 1 && y < N - 1 && b[i + N + 1] === color)
-    ) touch = true;
+    )) touch = true;
   }
   return touch;
 }
 
-// Cases vides où la couleur peut s'accrocher par un coin.
+// Cases vides où la couleur peut s'accrocher : ses cases de départ libres, et les coins de ses pièces.
 export function getAnchors(state, color) {
   const b = state.board;
-  if (state.placed[color] === 0) {
-    const [cx, cy] = CORNERS[color];
-    return b[cy * N + cx] === -1 ? [[cx, cy]] : [];
-  }
+  const N = sizeOf(state);
+  const sideOwn = (x, y, i) => (x > 0 && b[i - 1] === color) || (x < N - 1 && b[i + 1] === color) ||
+    (y > 0 && b[i - N] === color) || (y < N - 1 && b[i + N] === color);
   const out = [];
+  const seen = new Set();
+  for (const [x, y] of startsOf(state, color)) {
+    const i = y * N + x;
+    if (b[i] === -1 && !sideOwn(x, y, i) && !seen.has(i)) { seen.add(i); out.push([x, y]); }
+  }
+  if (state.placed[color] === 0) return out;
   for (let y = 0; y < N; y++) {
     for (let x = 0; x < N; x++) {
       const i = y * N + x;
-      if (b[i] !== -1) continue;
-      if ((x > 0 && b[i - 1] === color) || (x < N - 1 && b[i + 1] === color) ||
-          (y > 0 && b[i - N] === color) || (y < N - 1 && b[i + N] === color)) continue;
+      if (b[i] !== -1 || seen.has(i)) continue;
+      if (sideOwn(x, y, i)) continue;
       if ((x > 0 && y > 0 && b[i - N - 1] === color) || (x < N - 1 && y > 0 && b[i - N + 1] === color) ||
           (x > 0 && y < N - 1 && b[i + N - 1] === color) || (x < N - 1 && y < N - 1 && b[i + N + 1] === color)) {
         out.push([x, y]);
@@ -175,6 +199,7 @@ export function validateMove(state, move) {
 export function applyMove(state, move) {
   const color = state.turn;
   const cells = move.cells.map(([x, y]) => [x, y]);
+  const N = sizeOf(state);
   for (const [x, y] of cells) state.board[y * N + x] = color;
   // Retire un seul exemplaire (il peut y en avoir deux en duel).
   const rem = state.remaining[color];

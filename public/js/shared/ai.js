@@ -1,6 +1,6 @@
 // Intelligence artificielle : trois niveaux basés sur des heuristiques.
-import { BOARD_SIZE as N, PIECE_BY_ID } from './pieces.js';
-import { generateMoves, getAnchors } from './game.js';
+import { PIECE_BY_ID } from './pieces.js';
+import { generateMoves, getAnchors, sizeOf } from './game.js';
 
 export const AI_LEVELS = {
   easy: 'Facile',
@@ -23,9 +23,9 @@ export function pickAiName(level, taken = []) {
   return pool[Math.floor(Math.random() * pool.length)];
 }
 
-const CENTER = (N - 1) / 2;
-
 function cheapScore(state, color, move) {
+  const N = sizeOf(state);
+  const CENTER = (N - 1) / 2;
   const piece = PIECE_BY_ID[move.pieceId];
   const turnNo = state.placed[color];
   const remaining = state.remaining[color].length;
@@ -74,7 +74,7 @@ function cheapScore(state, color, move) {
       const nx = x + dx, ny = y + dy;
       if (nx < 0 || ny < 0 || nx >= N || ny >= N) continue;
       const v = b[ny * N + nx];
-      if (v !== -1 && v !== color && state.colorOwner[v] !== state.colorOwner[color]) s += 0.8;
+      if (v >= 0 && v !== color && state.colorOwner[v] !== state.colorOwner[color]) s += 0.8;
     }
   }
   return s;
@@ -82,6 +82,7 @@ function cheapScore(state, color, move) {
 
 function withMove(state, color, move, fn) {
   const b = state.board;
+  const N = sizeOf(state);
   for (const [x, y] of move.cells) b[y * N + x] = color;
   state.placed[color]++;
   try { return fn(); } finally {
